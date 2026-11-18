@@ -5,6 +5,7 @@ The case "in hand": `--case` flag > EL_CASE env > the case this session holds > 
 most recently (and the session holds it from then on). The one thing kept between commands is which case a session
 holds — outside the project, keyed by the session id the harness gives (see `hold`).
 """
+import dataclasses
 import datetime
 import difflib
 import errno
@@ -1343,6 +1344,11 @@ def write(case: Path, name: str, body: str) -> WriteReport:
         new_lines = body.rstrip("\n").split("\n")
         introduced = [f for f in result.errors
                       if f.line == 0 or f.line > len(new_lines) or new_lines[f.line - 1] not in current_lines]
+        if introduced and name == "TODO.md":  # F4's doors from TODO as saved — not from the write refused (2026-11-18)
+            saved = current.rstrip("\n").split("\n") if current else []
+            introduced = [dataclasses.replace(f, message=f.message.split(grammar.ROOM_SEP)[0] + grammar.ROOM_SEP
+                                              + grammar.make_room(saved))
+                          if f.rule == "F4" and grammar.ROOM_SEP in f.message else f for f in introduced]
         if introduced:
             details = "\n".join(f"  {f}" for f in introduced)
             raise StoreError(f"{name}: refused, {len(introduced)} rule violation(s):\n{details}", 3)

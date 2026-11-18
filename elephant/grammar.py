@@ -498,6 +498,49 @@ def todo_lines(text_lines: List[str]) -> Tuple[int, int, List[Tuple[str, int]]]:
     return own, rendered, sorted(blocks.items(), key=lambda kv: -kv[1])
 
 
+ROOM_SEP = " — make room where they are: "  # F4's doors follow it; a refused write names them from the file as saved
+
+
+def make_room(text_lines: List[str]) -> str:
+    """The doors that free lines of TODO, each one that does (the radio, Codex #238, 2026-11-12: the F4 refusal said «a
+    pocket that holds a story points at a file instead» — a note rewritten as a link is still one line, so the door freed
+    none, and the open phase could not close yet). Notes free lines only folded: the node that holds the most notes —
+    item, sub-item, Later line or phase — is named with the one note kept as the link and note 2 dropped until one is left.
+    Read from TODO as saved, never from the write refused: a door names only what is on disk (the acceptor's rounds,
+    2026-11-18: «holds 7 notes» and `--drop 7` over six saved; an item added with three notes and refused was named as
+    the node to fold) — store.write puts these doors from the saved file into a refused write's F4. A phase that holds
+    the lines folds them when it closes — said in words: el cannot know
+    that it has ended, and an item nobody needs is the agent's call, so neither is printed as a command."""
+    counts, ref, pocket = {}, "", ""
+    for ln in text_lines:
+        m = ITEM_RE.match(ln) or SUB_ITEM_RE.match(ln)
+        if m:
+            ref = ".".join(g for g in m.groups()[1:-1])
+            pocket = "    - note: " if ITEM_RE.match(ln) else "      - note: "
+        elif LATER_RE.match(ln):
+            ref, pocket = f"L{LATER_RE.match(ln).group(1)}", "    - note: "
+        elif PHASE_LINE_RE.match(ln):
+            ref, pocket = f"phase {PHASE_LINE_RE.match(ln).group(2)}", "  - note: "
+        elif ln.strip() == LATER_HEAD:
+            ref = ""
+        elif ref and ln.startswith(pocket):
+            counts[ref] = counts.get(ref, 0) + 1
+    heavy, n = max(counts.items(), key=lambda kv: kv[1], default=("", 0))
+    doors = []
+    if n >= 2:
+        cmd = f"el phase note {heavy.split()[1]}" if heavy.startswith("phase ") else f"el todo note {heavy}"
+        doors.append(f"{heavy} holds the most notes — put their text in one file of the case, keep note 1 as its link: "
+                     f"{cmd} --edit 1 \"[name](docs/x.md)\" — then drop note 2 until one is left: {cmd} --drop 2 (once per "
+                     f"other note; the notes after it move up) — each note dropped frees a line, a note rewritten as a link "
+                     f"frees none")
+    _, _, blocks = todo_lines(text_lines)
+    phase = next(((k, v) for k, v in blocks if k.startswith("phase ")), None)
+    if phase:
+        doors.append(f"{phase[0]} holds {phase[1]} of them: when it closes, its items fold into its file")
+    doors.append("an item nobody needs ends with its reason (el help cancel)")
+    return " · ".join(doors)
+
+
 def parse_todo(text: str) -> Todo:
     r = Todo()
     lines = _frame(text, r)
@@ -506,9 +549,7 @@ def parse_todo(text: str) -> Todo:
         aside = f" (plus {rendered} lines el renders — results, proofs, signatures, closed phases — not counted)" if rendered else ""
         held = " · ".join(f"{k}: {v}" for k, v in blocks[:4])
         r.error("F4", 0, f"TODO is {own} lines of your text, limit {TODO_MAX_LINES}{aside}" + (f"; they are {held}" if held else "")
-                + " — make room where they are: a pocket that holds a story points at a file of the case instead "
-                  "(el todo note N.M --edit K \"[name](docs/x.md)\") · an ended phase folds its items into its file "
-                  "(el phase close N) · an item nobody needs: el todo cancel N.M \"why\"")
+                + ROOM_SEP + make_room(lines))
     phase, item, seen = None, None, set()
     sub: Optional[Item] = None  # F25: the sub-item whose lines are being read — they sit two spaces deeper than an item's
     in_result = False  # after `    - result:` the evidence nests one level deeper

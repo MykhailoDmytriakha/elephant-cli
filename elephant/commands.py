@@ -2252,9 +2252,8 @@ def _rerun_question(proofs: List[Tuple[str, str]], items: List[grammar.Item], ca
         # over a TODO at 200 lines of the agent's text, and six notes were refused)
         return [f"a fresh hand re-runs it from the brief alone — what the command does not say (the folder, a setting, the "
                 f"input, a login) belongs in a `{RERUN_NOTE}` note the brief carries, and TODO holds {own} of "
-                f"{grammar.TODO_MAX_LINES} lines of your text: make room first — a pocket that holds a story points at a file "
-                f"of the case, an ended phase folds into its file (el phase close N) — then el todo note {bare[0]} "
-                f"'{RERUN_NOTE} …'"]
+                f"{grammar.TODO_MAX_LINES} lines of your text: make room first — {grammar.make_room(_todo_text_lines(case))} "
+                f"— then el todo note {bare[0]} '{RERUN_NOTE} …'"]
     return [f"a fresh hand re-runs it from the brief alone — does it need what the command does not say (the folder, a "
             f"setting, the input, a login)? el todo note {', '.join(bare)} '{RERUN_NOTE} …' — one line, "
             f"{grammar.POCKET_CHARS} chars at most, like «{RERUN_NOTE} cd web, Node 18» (a longer story: a file of the case, "
@@ -2262,12 +2261,17 @@ def _rerun_question(proofs: List[Tuple[str, str]], items: List[grammar.Item], ca
     # a 152-char note was refused at 150 — a count and «nothing written» helped, the limit up front would have saved it)
 
 
+def _todo_text_lines(case: Path) -> List[str]:
+    """TODO's lines as it stands, without the stamp — read, never written."""
+    try:
+        return stamp.split(store.read(case, "TODO.md"))[0].rstrip("\n").split("\n")
+    except (StoreError, OSError):
+        return []
+
+
 def _todo_own_lines(case: Path) -> int:
     """F4's count of the agent's lines in TODO as it stands — read, never written."""
-    try:
-        return grammar.todo_lines(stamp.split(store.read(case, "TODO.md"))[0].rstrip("\n").split("\n"))[0]
-    except (StoreError, OSError):
-        return 0
+    return grammar.todo_lines(_todo_text_lines(case))[0]
 
 
 def todo_done(case: Path, ref: str, tokens: List[str], outcome: str = "", fact: Optional[str] = None) -> Outcome:
@@ -2447,8 +2451,8 @@ def todo_done(case: Path, ref: str, tokens: List[str], outcome: str = "", fact: 
 
 def _moved_lines(moved) -> List[str]:
     """What a move of a proof onto the kept version did, said as such: no new claim, no new version, the acceptance kept."""
-    return [f"{ref}: the proof moved to {new} — it holds the version done against (#{version}), which {old} no longer "
-            f"holds; not a new claim: the doer and the acceptance stay" for ref, old, new, version in moved]
+    return [f"{ref}: the proof moved to {new} — it holds the version done against (#{version}), the same bytes the proof "
+            f"in {old} named; not a new claim: the doer, the acceptance and the result stay" for ref, old, new, version in moved]
 
 
 ACCEPT_WORD_RE = re.compile(r"приёмк|приемк|принять|принят[ьоаы]|\baccept", re.I)
@@ -2509,7 +2513,8 @@ def _merge_proofs(case: Path, it: grammar.Item, proofs, moved: Optional[list] = 
     acceptance). A file that holds the very version a proof of the item was done against, while that proof's own file no
     longer holds it (changed or gone), takes that proof's line: the bytes handed in, and maybe accepted, are the same — only
     where they lie moved, so the acceptance stays (feedback 2026-10-13: the kept copy of round one was ADDED beside the
-    changed file, and Order kept the item). Each move goes to `moved` as (ref, old path, new path, version)."""
+    changed file, and Order kept the item; feedback 2026-11-13: the old file need not have changed — the same bytes are
+    the same proof). Each move goes to `moved` as (ref, old path, new path, version)."""
     renewed = None
     for kind, proof in proofs:
         if kind != "file":
@@ -2518,8 +2523,11 @@ def _merge_proofs(case: Path, it: grammar.Item, proofs, moved: Optional[list] = 
             continue
         path = _link_path(proof)
         version = grammar.split_fingerprint(proof)[1]
+        # the same bytes under another path are the same proof, whether or not the old file still holds them: one line,
+        # moved at once (feedback 2026-11-13: a copy made before the live file changed was ADDED as a second proof, and
+        # only a second done, after the edit, moved it)
         stale = {_link_path(pr) for k, pr in it.evidence if version and k == "file" and _link_path(pr) != path
-                 and grammar.split_fingerprint(pr)[1] == version and _fingerprint(case / _link_path(pr)) != version}
+                 and grammar.split_fingerprint(pr)[1] == version}
         if stale and moved is not None:
             moved.extend((it.ref, old, path, version) for old in sorted(stale))
         same = [j for j, (k, pr) in enumerate(it.evidence) if k == "file" and _link_path(pr) == path]
@@ -2573,6 +2581,13 @@ def _attach_evidence(case: Path, todo: grammar.Todo, phase: grammar.Phase, items
         r = _merge_proofs(case, it, proofs, moved)
         if r:
             renewed.append((it, *r))
+    # a move is not a new claim, so it does not restate the result either: the words given with it say what the move is,
+    # and they go to the journal beside the moved proof (feedback 2026-11-13: the second done on the kept copy printed
+    # «result renewed» — the accepted item's result became words about bookkeeping)
+    for it in items:
+        to = [new for ref_, _, new, _ in moved if ref_ == it.ref]
+        if to and it.ref not in captions and outcome and it.result and outcome != it.result:
+            captions[it.ref] = [(k, pr) for k, pr in proofs if k == "file" and _link_path(pr) in to]
     if renewed and not outcome:
         it, path, was, now = renewed[0]
         same = _same_words([it], path, case, "")
@@ -2583,7 +2598,7 @@ def _attach_evidence(case: Path, todo: grammar.Todo, phase: grammar.Phase, items
         before = befores[it.ref]
         words = ""
         if it.ref in captions and not any(r[0] is it for r in renewed):
-            words = f" · result kept «{order._short(it.result, 60)}» — your words go to the journal with the new proof"
+            words = f" · result kept «{order._short(it.result, 60)}» — your words go to the journal with the proof"
         elif outcome and outcome != it.result:
             words = f" · result renewed (was: «{it.result or '—'}»)"
             it.result = outcome
@@ -2625,8 +2640,28 @@ def _attach_evidence(case: Path, todo: grammar.Todo, phase: grammar.Phase, items
             shown = " · ".join(f"{k} {pr}".strip() for k, pr in cs)
             out.lines += log(case, "RESULT", f"{ref_}: {shown} — {outcome}", f"p{phase.n}",
                              trailer=f"session: {sid}" if sid else "").lines
-        out.say(f"→ TODO.md · RESULT in the journal: the new proof with your words; the result stays — words with no new "
-                f"proof restate it: el todo done {next(iter(said))} <a proof it has> \"…\"")
+        ref0 = next(iter(said))
+        it0 = next(it for it in items if it.ref == ref0)
+        key = lambda k, pr: (k, _link_path(pr) if k == "file" else pr)
+        brought = {key(k, pr) for k, pr in proofs}
+
+        def same_again(k: str, pr: str) -> bool:
+            """A done with this proof restates the words and nothing else: not a file whose bytes are no longer the
+            version it was done against — that done records a new version and clears the acceptance."""
+            version = grammar.split_fingerprint(pr)[1] if k == "file" else ""
+            return not version or _fingerprint(case / _link_path(pr)) == version
+        # a proof the item holds now, which a done would only restate — the one this call brought first, it is there:
+        # done just read it — printed as the door reads it back; none such, the door is said in words (the acceptor's
+        # rounds, 2026-11-18: `<a proof it has>`, `file:<its path>` of a deleted file, `file:b` after b and c of the
+        # same bytes left c, and a changed `file:a` — each run as printed did another thing than restate)
+        held = [(k, pr) for k, pr in it0.evidence if same_again(k, pr)]
+        k0, pr0 = next((p_ for p_ in held if key(*p_) in brought), held[0] if held else ("", ""))
+        arg = (_file_arg(_link_path(pr0), case) if k0 == "file" else "owner" if k0 == "owner"
+               else _word(f"{k0}:{pr0}") if k0 else "<")
+        again = (f": el todo done {ref0} {arg} \"…\"" if "<" not in arg
+                 else " — the same done with a proof it already has and the new words")
+        out.say(f"→ TODO.md · RESULT in the journal: the proof with your words; the result stays — words with no new "
+                f"proof restate it{again}")
     else:
         out.say("→ TODO.md · no journal event: the tick is not new, only its proof (the words stay unless you give new ones)")
     out.say(*_expect_check(phase, items)[1])  # the promise, then what is attached now

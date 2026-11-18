@@ -160,7 +160,9 @@ class ClosedPhaseHistory(Base):
         self.assertEqual(code, 3, err)
         self.assertIn("TODO is 201 lines of your text, limit 200", err)
         self.assertIn("they are phase 1 Work: 199", err)
-        self.assertIn("el todo note N.M --edit K", err.rstrip("\n").split("\n")[-1], "the door ends the refusal")
+        self.assertIn("el help cancel", err.rstrip("\n").split("\n")[-1], "the door ends the refusal")
+        # one note per item: folding notes frees nothing here, so that door is not printed (the radio, Codex #238)
+        self.assertNotIn("--edit", err)
 
     def test_the_re_run_question_at_a_full_todo_prints_no_note_that_would_be_refused(self):
         self._full()

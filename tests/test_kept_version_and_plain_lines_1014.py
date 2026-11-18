@@ -52,7 +52,9 @@ class KeptVersionCopy(Base):
         # the live workaround: the copy already stands beside the changed file — done on the copy drops the stale line
         self.write("Version A: approved content.\n")
         run("todo", "done", "1.1", "file:docs/note.v1.txt", "Note written")
-        self.assertEqual(len([1 for k, _ in self.proofs() if k == "file"]), 2, "same bytes in both: nothing to move yet")
+        # the same bytes are the same proof — moved at once, not added beside (feedback 2026-11-13 reverses «nothing to
+        # move yet»: the copy stood as a second proof until the live file changed, and only a second done moved it)
+        self.assertEqual([pr for k, pr in self.proofs() if k == "file"], [pr for k, pr in self.proofs() if "note.v1.txt" in pr])
         self.write("Version B: round five of the work.\n")
         code, out, err = run("todo", "done", "1.1", "file:docs/note.v1.txt", "Note written")
         self.assertEqual(code, 0, err)

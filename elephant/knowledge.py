@@ -482,8 +482,9 @@ content). In a phase not closed yet a proof whose file changed since (or can no 
 `accept` refuses it — the acceptor would sign bytes the doer never claimed — and so does `phase close`. Three honest
 moves: `el todo done N.M file:<path> "what this version is"` records the new version (a RESULT; an acceptance starts
 over, the old verdict stays in the journal) · kept a copy of the version done against before going on (`cp map.html
-map.v1.html`)? `el todo done N.M file:<the copy>` moves the proof there — the same bytes, so the doer and the acceptance
-stay, no RESULT; a copy beside the file, of its type, el finds and names itself · `el todo reopen N.M "why"`. A proof
+map.v1.html`)? `el todo done N.M file:<the copy>` moves the proof there, at once, whether or not the file changed yet —
+the same bytes, so the doer, the acceptance and the result stay; words given with the move go to the journal, no other
+RESULT; a copy beside the file, of its type, el finds and names itself · `el todo reopen N.M "why"`. A proof
 whose file is gone holds `accept` and `phase close` the same way: moved — `el relink old new` carries the version when the
 bytes are the same; kept as a copy — `done` on it; else `reopen`. el's own rewrites carry the version along —
 `el mv`, `el relink`, `el order --adopt` rewrite documents (in this case and the cases above it), and that is not a
