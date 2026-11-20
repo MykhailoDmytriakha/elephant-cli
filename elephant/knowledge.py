@@ -412,7 +412,8 @@ PROBLEM (problem → root cause → fix) · RESULT (measurement, number, verdict
   `N.M, N.K` puts one note under several items — a problem met in one environment is expected at the
   same step of the next) · `expect:` what done will look like, written BEFORE the work, with the proofs it
   will take in brackets — `[file: docs/x.md] [run: k6 → p95] [owner]` (one; `el todo expect N.M "…"`); at
-  `done` el holds the record to it: `expect: 2 of 3 filled — missing [run: …]` · `result:` + proof lines,
+  `done` el holds the record to it: `expect: 2 of 3 filled — missing [run: …]` (filled by kind: what a proof
+  shows, el does not judge — it does not show the promise? the item is not done: `el todo reopen N.M "why"`) · `result:` + proof lines,
   written by `done` only. `todo add … --why "…" --note "…" --expect "…"` sets them at once. why/note/expect
   are yours and count in the 200 lines; result and proof lines are el's and do not. Each pocket has its own
   command: `el todo edit N.M note "…"` would be the item's new words — el refuses it and names `el todo note`.

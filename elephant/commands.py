@@ -1806,14 +1806,18 @@ def _expect_check(phase: grammar.Phase, items: List[grammar.Item]):
                     f"  el todo done {ref} <kind> \"…\" adds a proof · el todo expect {ref} \"…\" corrects the promise")
             notes.append(f"{ref} expected {' · '.join(k for k, _ in slots)}, got {' · '.join(k for k, _ in it.evidence) or 'nothing'}")
         else:
-            out.say(f"expect {ref}: {len(slots)} of {len(slots)} filled — {' · '.join(k for k, _ in slots)}")
+            # «filled» is a count of kinds, said as one (feedback 2026-11-17: «2 of 2 filled» over a run whose outcome
+            # said the criterion failed read as met — only the second hand caught it)
+            out.say(f"expect {ref}: {len(slots)} of {len(slots)} filled — {' · '.join(k for k, _ in slots)} · by kind: "
+                    f"el matches the kind, not what it shows")
         # the promise next to what arrived, in words — the tool matches kinds, the reader matches meaning
         # (feedback 2026-09-16: «HTTP 200 with benefits» filled a run slot that meant «discount applied»)
-        grouped = set()
+        grouped, asked = set(), False
         for k, w, brought in filled:
             if known(k):
                 if w:
                     out.say(Stored(f"  {_slot(k, w)} ← {k} {brought}".rstrip() + "  — does it show that?"))  # as recorded
+                    asked = True
             elif k not in grouped:  # the promises of the kind beside its proofs: the reader pairs them, el does not
                 grouped.add(k)
                 said = [_slot(k, ww) for kk, ww in slots if kk == k]  # a bare `[run]` is a promise of the kind too (Codex)
@@ -1821,6 +1825,10 @@ def _expect_check(phase: grammar.Phase, items: List[grammar.Item]):
                     brought_all = " · ".join(f"{k} {pr}".rstrip() for kk, pr in it.evidence if kk == k)
                     out.say(Stored(f"  {' · '.join(said)} ← {brought_all}  — which proof shows which? el pairs only one "
                                    f"promise with one proof of a kind"))  # the promises and proofs as recorded (Codex, round 8)
+                    asked = True
+        if asked:  # the question el asks has a door for its «no» (the same feedback: el asked, and «no» led nowhere)
+            out.say(f"  it does not? then {ref} is not done: el todo reopen {ref} \"what fell short\" — the RESULT stays as "
+                    f"history · the promise was wrong: el todo expect {ref} \"…\"")
     return "; ".join(notes), out.lines
 
 
@@ -5239,9 +5247,18 @@ def _accept_selected(case: Path, out: Outcome, todo: grammar.Todo, phase: gramma
     event = f"принято {refs}: {who} · {_session_word(status, 'ru')}{engine_ru}{said}" + _rerun_body(reruns)
     _verdict_fits(event, text, reruns)  # before the TODO is written: a refusal writes nothing
     out.absorb(_write_todo(case, todo))
-    out.lines += log(case, "DECISION", event, f"p{phase.n}").lines
+    # the acceptor's own signature — the model it said — goes to the journal and the receipt, not only to the accepted:
+    # line a later reopen clears (feedback 2026-11-18: a subagent said EL_MODEL='Sonnet 5.5' inline; the receipt and the
+    # DECISION said only «doer's model not given», and the agent read its model as dropped). A provenance line under the
+    # event, as `session:` under a RESULT: outside the verdict's budget the brief prints, kept when the body has room.
+    signs = [] if who == "owner" else list(dict.fromkeys(h[1] for h in hands if h[1] and _known_model(h[0][1])))
+    trailer = f"приёмщик: {' | '.join(signs)}" if signs else ""
+    if len(trailer) + 4 > grammar.EVENT_CHARS:
+        trailer = ""
+    out.lines += log(case, "DECISION", event, f"p{phase.n}", trailer=trailer).lines
     engine = "" if who == "owner" else " · " + (next(iter(engines)) if len(engines) == 1 else "differs by item — see accepted: lines")
-    out.say(f"accepted: {refs} by {who} ({_session_word(status)}{engine}) → TODO.md (accepted: line) · DECISION in the journal")
+    by = f" · acceptor: {' | '.join(signs)}" if signs else ""
+    out.say(f"accepted: {refs} by {who} ({_session_word(status)}{engine}){by} → TODO.md (accepted: line) · DECISION in the journal")
     if _awaits_hand(phase) and not _hand_due(phase, True):  # the hand it waited for came: the close is the next step
         out.say(f"phase {phase.n} {phase.name}: every item accepted — it waited for this; close it: "
                 f"{_close_command(case, phase, _journal(case))}")
