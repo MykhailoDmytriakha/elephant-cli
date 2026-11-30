@@ -719,13 +719,31 @@ def env_case_said(case: Path) -> List[str]:
     name = os.environ.get("EL_CASE")
     if not name:
         return []
+    try:
+        resolve_case(find_root(), name)
+    except StoreError as e:  # a new case can make the name pick two (Codex, round 3: «bare commands go to alpha», then
+        return [f"EL_CASE={name} is set in this shell and no longer picks one case — {str(e).split(chr(10))[0]} — bare "  # exit 2)
+                f"commands refuse until it does: unset EL_CASE, or set it to a whole name ({case.name})"]
     return [f"EL_CASE={name} is set in this shell: bare commands go to {name}, not {case.name} — the doors here name it"]
 
 
 def hold_said(root: Path, case: Path) -> List[str]:
-    """`hold` for a command that creates work and moves the hand with it: the work stands, an unkept hand is said."""
+    """`hold` for a command that creates work and moves the hand with it: the work stands, an unkept hand is said — and a
+    hand taken from another open case is said too, with the way back (a report, 2026-11-30: a subagent's `case new` moved
+    the hand its parent held — one session, one hand, and el cannot tell a subagent from its parent: Claude Code gives the
+    subagent the parent's environment to the letter and names it to hook scripts only)."""
+    before = held(root)
     e = hold(root, case)
     if e is None:
+        if before is not None and before.resolve() != case.resolve() and not os.environ.get("EL_CASE"):
+            # with EL_CASE set the shell's bare commands go where it says, and its own line says so (Codex, acceptance
+            # of 1.89.0: two lines named two destinations)
+            raw = case_arg(before, root)  # a project folder may hold a space (Codex, round 3) — or start with a dash,
+            back = ("-- " if raw.startswith("-") else "") + shlex.quote(raw)  # read as an option, quoted or not (r4, r5)
+            return [f"hand: moved from {before.name} to {case.name} — bare commands of this session go to {case.name} now, "
+                    f"for every agent in it (a subagent shares its parent's hand); back: el case use {back} · a subagent "
+                    f"that opened this case for its own work gives the hand back and names its case on each call: "
+                    f"el case use {back} && el --case={shlex.quote(case_arg(case, root))}"]  # both legs run as printed
         return []
     was = held(root)
     if was is None or was.resolve() == case.resolve():  # no hand of its own: bare commands go where a write was last aimed

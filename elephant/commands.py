@@ -11,6 +11,7 @@ import hashlib
 import os
 import posixpath
 import random
+import unicodedata
 import re
 import secrets
 import shlex
@@ -308,7 +309,8 @@ def _derive_todo(case: Path, todo: grammar.Todo) -> bool:
             continue
         if parsed.errors or not parsed.goal:
             continue
-        tail = f"{' '.join(parsed.goal.split())} · {_phase_link(pf.name)}"  # whole: never cut inside a proof slot (2026-09-25)
+        goal = order.summary_from_case(" ".join(parsed.goal.split()), f"phases/{pf.name}", pf.parent)  # links from phases/
+        tail = f"{goal} · {_phase_link(pf.name)}"  # whole: never cut inside a proof slot (2026-09-25) — re-based (Codex, r5)
         if p.summary != tail:
             p.summary, changed = tail, True
     return changed
@@ -1048,6 +1050,35 @@ def _write_readme(case: Path, body: str, out: Outcome, anchor: bool = False):
     out.absorb(store.write(case, "README.md", _derive_readme(case, body)))
     _say_drawn_edits(out)
     _refresh_parents(case, out)
+    _redraw_todo(case, out)
+
+
+def _redraw_todo(case: Path, out: Outcome, look: bool = False) -> None:
+    """The phase lines of TODO follow their files' `goal:` at every README door too (F18), not only at a TODO write and
+    the entry — the owner reads TODO (his word, 2026-11-30: «the user looks mostly at TODO to understand where we are»),
+    and a report of 2026-11-25 found the line stale after `el order` said ✓ and `readme touch` said «confirmed», while the
+    thread already showed the new goal: el's own refusal says «edit it there, the TODO line follows», and 2 of 11 commands
+    kept that promise. Cheap: only the files of open phases are read. Written only when a line changed (a second call
+    writes nothing); a look says a denied write in its own line, a write command's failure goes to its rollback."""
+    try:
+        body, _ = stamp.split(store.read(case, "TODO.md"))
+    except (StoreError, OSError):
+        return
+    todo = grammar.parse_todo(body)
+    if todo.errors or not _derive_todo(case, todo):
+        return
+    try:
+        out.absorb(store.write(case, "TODO.md", render_todo(todo, _case_two_hands(case), _is_project(case))))
+        out.say("TODO refreshed: open phase lines follow their phase files (goal · path)")
+    except StoreError as e:
+        if getattr(e, "denied", False):
+            if not look:  # the system let nothing be written: the write command is refused whole and put back
+                raise
+            return
+        # a goal the TODO line cannot carry (` — hold: ` is el's mark of a pause — Codex, round 4): the line stays as it
+        # was, the command stands, and the goal is said
+        out.warn(f"TODO not refreshed — {str(e).splitlines()[0]} · a phase file's goal holds what the TODO line cannot "
+                 f"carry (` — hold: ` is el's mark of a pause): word it otherwise in phases/")
 
 
 def _say_drawn_edits(out: Outcome) -> None:
@@ -1726,6 +1757,9 @@ def _parse_evidence(case: Path, ref: str, token: str):
             value = inside
         target = _evidence_file(case, value)
         if target is None:
+            folder = _evidence_folder(case, value)
+            if folder is not None:  # a wall report, 2026-11-27: `file:artifacts/redgreen` (25 outputs) read «no such file»
+                raise StoreError(_folder_proof_refusal(case, ref, value, folder), 3)
             raise StoreError(f"file:{value} — no such file in the case or the project (paths are read from the case folder, "
                              f"then from the project root); put it there or name what you have: ref:<trace> · owner", 3)
         link = f"[{target.name}]({os.path.relpath(target, case)})"
@@ -2110,6 +2144,90 @@ def _changed_moves(ref: str, path: str, case: Optional[Path] = None, was: str = 
     return (f"{door} · {this}" if found else f"{this} · {door}") + f" · or el todo reopen {ref} \"why\""
 
 
+def _appended_since(target: Path, was: str) -> Optional[Tuple[int, int]]:
+    """(lines kept, lines after) when the version done against reads as the file's beginning — the hash streamed and
+    compared at each line end, CRLF read as LF like the version itself. A hint, never a pass: 8 hex are 32 bits, and a
+    different beginning can share them (Codex, 2026-11-30, found such a pair); an append can also take back what was
+    proven. So the gate stands (the owner's rule of 2026-10-02) and the door gets cheaper. None when it does not read so."""
+    try:
+        data = target.read_bytes().replace(b"\r\n", b"\n")
+    except OSError:
+        return None
+    h = hashlib.sha256()
+    lines = data.split(b"\n")
+    total = len(lines) - (1 if data.endswith(b"\n") else 0)
+    for i, line in enumerate(lines[:total]):
+        h.update(line)  # the version done against may end without a line break (Codex, acceptance of 1.89.0)
+        if h.copy().hexdigest()[:8] == was and i + 1 < total:
+            return i + 1, total - i - 1
+        h.update(b"\n")
+        if h.copy().hexdigest()[:8] == was and i + 1 < total:
+            return i + 1, total - i - 1
+    return None
+
+
+def _stray_door(phase: grammar.Phase, items: List[grammar.Item]) -> str:
+    """The door for a proof line added by mistake: reopen, then done again — a sub-item under a done parent first takes
+    the parent back, as reopen asks (Codex, round 4: the printed reopen of 1.1.1 met «1.1 is done over its sub-items»)."""
+    parents = []
+    for it in items:
+        if it.ref.count(".") == 2:
+            parent = next((p for p in phase.items if p.ref == it.ref.rsplit(".", 1)[0]), None)
+            if parent is not None and parent.done and parent.ref not in parents:
+                parents.append(parent.ref)
+    first = (f"el todo reopen {_refs_arg(parents)} \"a sub-item goes back\" && " if parents else "")
+    return (f"a proof line went in by mistake? before acceptance nothing is lost: {first}el todo reopen "
+            f"{_refs_arg([it.ref for it in items])} \"which line and why\" — then done again with the right proofs (the "
+            f"reason stays in the journal)")
+
+
+def _refs_arg(refs: List[str]) -> str:
+    """The items as one argument of done: a range when they run on (`2.1-2.4`), else a list in quotes (`"2.1, 2.3"`)."""
+    nums = [tuple(int(x) for x in r.split(".")) for r in refs]
+    if len(refs) == 1:
+        return refs[0]
+    if all(len(n) == 2 and n[0] == nums[0][0] for n in nums) and [n[1] for n in nums] == list(range(nums[0][1], nums[0][1] + len(nums))):
+        return f"{refs[0]}-{refs[-1]}"
+    return shlex.quote(", ".join(refs))
+
+
+def _changed_group_lines(case: Path, changes, single) -> List[Tuple[str, str]]:
+    """[(refs, line)] — the changed proofs grouped by file and version: the items that stand on one file get one door for
+    all of them (a wall report, 2026-11-29: a think log, appended after each asker, was the proof of 2.1–2.6, and the
+    refusal of close printed a door per item — four `done`s for one append; `el todo done 2.1-2.4 file:…` records the new
+    version for all in one command, one RESULT). The appended hint says what el sees, never decides."""
+    groups: Dict[Tuple[int, str, str], List[Tuple[grammar.Item, str]]] = {}
+    for p_, it, path, was, now in changes:  # by phase, file and version now: one new version for all, whatever each was
+        groups.setdefault((p_.n, path, now), []).append((it, was))  # done on — a done takes one phase per call (Codex)
+    out = []
+    for (_, path, now), pairs in groups.items():
+        items = [it for it, _ in pairs]
+        refs = [it.ref for it in items]
+        if len(items) == 1:  # one item: the line each reader always printed (its doors are read back by tests and agents)
+            out.append((refs[0], single(next(c for c in changes if c[1] is items[0] and c[2] == path and c[4] == now))))
+            continue
+        olds = list(dict.fromkeys(w for _, w in pairs))
+        was = olds[0] if len(olds) == 1 else "/#".join(olds)
+        grew = _appended_since(case / path, olds[-1]) if now != "unreadable" else None
+        looks = (f"; it reads appended — the version done against as its first {grew[0]} line(s), {grew[1]} after (a hint: "
+                 f"8 hex prove no beginning, and an addition can take back what was proven)" if grew else "")
+        accepted = [r for r, it in zip(refs, items) if it.accepted]
+        shown_now = f"#{now}" if now != "unreadable" else now
+        # the words that stand: each item's own result, one command per set of words — one phrase over several results
+        # would overwrite them (Codex, round 4: check kept them, the close door did not)
+        bare = [it.ref for it in items if not it.result]  # an older proof-only record has no words to keep (Codex, round 5)
+        door = " · ".join(d for d in (_same_words([it for it in items if it.result], path, case, ""),
+                                      f"el todo done {_refs_arg(bare)} {_file_arg(path, case)} \"what this version is\""
+                                      if bare else "") if d)
+        out.append((", ".join(refs), f"{', '.join(refs)} proof {path} changed since done (#{was} → now {shown_now}){looks} — this "
+                    f"version is the proof of all {len(refs)}, with the words that stand: {door} (one RESULT a command; "
+                    f"acceptance starts over" + (f" — {', '.join(accepted)} were accepted on the earlier one" if accepted else "")
+                    + ")" + (f" · kept a copy of the version done against? el todo done {_refs_arg(refs)} file:<the copy> moves "
+                             f"the proofs there, the acceptance stays" if len(olds) == 1 else "")
+                    + f" · or el todo reopen {_refs_arg(refs)} \"why\""))
+    return out
+
+
 def _changed_line(p: grammar.Phase, it: grammar.Item, path: str, was: str, now: str, case: Optional[Path] = None) -> str:
     ref = f"{it.ref}"
     return (f"{ref} {path} changed since done (#{was} → now {'#' + now if now != 'unreadable' else now})" + (", accepted on the earlier version" if it.accepted else "")
@@ -2216,6 +2334,54 @@ def _evidence_file(case: Path, value: str) -> Optional[Path]:
     return None
 
 
+def _evidence_folder(case: Path, value: str) -> Optional[Path]:
+    """The folder a `file:` proof named, read the way `_evidence_file` reads a file — the case first, then the project;
+    None when it is no folder there (or outside the project)."""
+    for base in (case, _project_root(case)):
+        target = base / value
+        if target.is_dir():
+            try:
+                target.resolve().relative_to(_project_root(case).resolve())
+            except ValueError:
+                return None
+            return target.resolve()
+    return None
+
+
+INDEX_NAMES = ("readme", "index", "summary", "report", "results")
+
+
+def _folder_proof_refusal(case: Path, ref: str, value: str, folder: Path) -> str:
+    """A folder named as `file:` — the reason first (a file proof is one file: el keeps the version of its bytes, and the
+    acceptor opens one thing), then a door with a real name where el sees one: the folder's only file, or one file in it
+    named like an index; else the folder's files by count and the other kinds. Agents substitute a placeholder (0 of 176
+    refused calls and 0 of 546 live TODO carried one literally, 2026-11-30); a real name runs as printed."""
+    # only what `file:` takes — a link to a file outside the project is no proof (Codex, acceptance of 1.89.0: the
+    # folder's only entry was such a link, and the printed door was refused «no such file»)
+    files = sorted((p for p in folder.rglob("*") if p.is_file() and p.name != ".DS_Store"  # a dotfile is a file too
+                    and _evidence_file(case, (Path(value.rstrip("/")) / p.relative_to(folder)).as_posix()) is not None),
+                   key=lambda p: p.as_posix())  # (Codex, round 5: `.result` alone read «holds no file»)
+    rel = value.rstrip("/")
+    head = (f"file:{value} is a folder — a file proof is one file: el keeps the version of its bytes and the acceptor opens "
+            f"that one thing")
+    if not files:
+        return f"{head}; this folder holds no file — name what shows the outcome: run:\"<command → outcome>\" · ref:<trace> · owner"
+    index = [p for p in files if p.stem.lower() in INDEX_NAMES and p.parent == folder]
+    pick = files[0] if len(files) == 1 else (index[0] if len(index) == 1 else None)
+    if pick is not None and (pick.name != pick.name.strip()  # `file:` drops the spaces round a name (Codex, round 3)
+                             or re.search(r"[#:]", pick.name)  # `report#1.md` reads as a fragment (Codex, round 5)
+                             or not re.fullmatch(grammar.LINK_TARGET, f"{value.rstrip('/')}/{pick.relative_to(folder).as_posix()}")):
+        pick = None  # or a name no link can hold whole — `x).txt` (Codex, round 4): no ready door, the choice is said
+    some = ", ".join(p.relative_to(folder).as_posix() for p in files[:3]) + (f" … +{len(files) - 3}" if len(files) > 3 else "")
+    if pick is not None:
+        door = f"el todo done {ref} file:{shlex.quote(rel + '/' + pick.relative_to(folder).as_posix())} \"…\""
+        return (f"{head} ({len(files)} file(s): {some}) — the one that shows it: {door} · or the command that made them: "
+                f"run:\"<command → outcome>\"")
+    return (f"{head} ({len(files)} file(s): {some}) — name the one that shows the outcome, or write an index that lists "
+            f"them and name it: el todo done {ref} file:{shlex.quote(rel)}/<file> \"…\" · or the command that made them: "
+            f"el todo done {ref} run:\"<command → outcome>\" \"…\"")
+
+
 CODE_TRACE_RES = (re.compile(r"\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b"),  # a commit hash — hex with at least one letter
                   re.compile(r"\b\w+\(\)"),                                 # a call: update()
                   re.compile(r"[!=]=|::|->\s*\w+\("))                          # code operators
@@ -2299,7 +2465,7 @@ def todo_done(case: Path, ref: str, tokens: List[str], outcome: str = "", fact: 
     proofs: List[Tuple[str, str]] = []
     for token in tokens:
         kind, proof = _parse_evidence(case, ref, token)
-        if kind == "ref" and not re.match(r"^[a-z][a-z0-9+.-]*:", proof) and _evidence_file(case, proof.split(" ")[0]) is not None:
+        if kind == "ref" and order.link_parts(proof.split(" ")[0]) is not None and _evidence_file(case, proof.split(" ")[0]) is not None:
             out.warn(f"ref:{proof} is a file in reach — file:{proof.split(' ')[0]} would be checked (it exists) and linked; "
                      f"ref is for a trace outside the case a person checks elsewhere")
         if (kind, proof) not in proofs:
@@ -2453,6 +2619,9 @@ def todo_done(case: Path, ref: str, tokens: List[str], outcome: str = "", fact: 
                    else "result kept")
         out.say(Stored(f"{it.ref} was already done — evidence now: "  # the proofs as recorded
                        f"{' · '.join(f'{k} {pr}'.strip() for k, pr in it.evidence)} (was: {before}) · {renewed} · RESULT in the journal"))
+    grown = [it for it in already if not it.accepted and len(it.evidence) > len(was[f"{it.ref}"][0])]
+    if grown:  # a range of open and done items: the done ones got a line too (Codex, round 3)
+        out.say(_stray_door(phase, grown))
     out.say(*_moved_lines(moved))
     return out
 
@@ -2584,6 +2753,7 @@ def _attach_evidence(case: Path, todo: grammar.Todo, phase: grammar.Phase, items
     # read «the doer says came out: local proof before deploy»). The words with no new proof restate the result, as before.
     captions = {it.ref: _new_proofs(it, proofs) for it in items
                 if outcome and it.result and outcome != it.result and _new_proofs(it, proofs)}
+    counts = {it.ref: len(it.evidence) for it in items}  # how many proof lines each had: a line added is said with its door
     for it in items:
         befores[it.ref] = " · ".join(f"{k} {pr}".strip() for k, pr in it.evidence) or "untyped"
         r = _merge_proofs(case, it, proofs, moved)
@@ -2612,6 +2782,9 @@ def _attach_evidence(case: Path, todo: grammar.Todo, phase: grammar.Phase, items
             it.result = outcome
         out.say(Stored(f"{it.ref} was already done — evidence now: "  # the proofs as recorded
                        f"{' · '.join(f'{k} {pr}'.strip() for k, pr in it.evidence)} (was: {before}){words}"))
+    added = [it for it in items if not it.accepted and len(it.evidence) > counts[it.ref]]
+    if added:  # a stray line has its honest door already (a report, 2026-11-29: «nothing removes one wrong proof line»)
+        out.say(_stray_door(phase, added))
     out.say(*_moved_lines(moved))
     if renewed:  # what was done, and maybe accepted, was other bytes: the new version is a RESULT, its acceptance starts over
         owed = [it for it, *_ in renewed if it.accepted]
@@ -2952,10 +3125,14 @@ def _expect_text(text: str, ref: str) -> str:
     closed list — `[file: docs/x.md] [run: k6 → p95] [owner]`; a fifth word in brackets is refused with the
     four, like a fifth kind at `done`."""
     text = _pocket_text("expect", text, ref)
-    for m in grammar.ANY_SLOT_RE.finditer(text):
-        if m.group(1) not in grammar.EVIDENCE_KINDS:
-            raise StoreError(f"`[{m.group(1)}…]` is not a kind of proof — placeholders in expect are [file: what] · [ref: what] · "
-                             f"[run: what] · [owner]; a kind that is missing: el feedback \"…\" · el help evidence", 2)
+    bad = grammar.unknown_slot(text) or next((m.group(1) for m in grammar.EXPECT_DOOR_SLOT_RE.finditer(text)
+                                              if m.group(1) not in grammar.EVIDENCE_KINDS), None)
+    if bad is not None:
+        if f"[{bad}]" in text and grammar.unknown_slot(text) is None:  # a bracketed word, no colon: text everywhere but here
+            raise StoreError(f"`[{bad}]` in expect reads as a proof slot to every el before 1.89.0 (F22), and a TODO it cannot "
+                             f"read refuses their writes — keep brackets out of expect: the path or word into a note: el todo "
+                             f"note {ref} \"…\" · expect keeps the promise: [file: what] · [ref: what] · [run: what] · [owner]", 2)
+        raise StoreError(_slot_refusal(bad, "expect", ref), 2)
     return text
 
 
@@ -3249,12 +3426,9 @@ def _context_text(text: str) -> str:
     list — `[test: …]` or `[RUN: …]` would read as a promise el never counts. Links, code spans and a bracketed word without
     a colon (`[docs](…)`, `Status [ready]`) are text (Codex, 2026-10-05: the goal door refused them)."""
     text = " ".join(text.split())
-    for m in _promise_slots(text, re.compile(r"\[([A-Za-z][\w-]*):[^\]]*\]")):
-        if m.group(1) not in grammar.EVIDENCE_KINDS:
-            low = m.group(1).lower()
-            hint = f" — kinds are lowercase: [{low}: …]" if low in grammar.EVIDENCE_KINDS else ""
-            raise StoreError(f"`[{m.group(1)}: …]` is not a kind of proof{hint} — a promise in Context is [file: what] · [ref: what] · "
-                             f"[run: what] · [owner]; a kind that is missing: el feedback \"…\" · el help evidence", 2)
+    bad = grammar.unknown_slot(text)
+    if bad is not None:
+        raise StoreError(_slot_refusal(bad, "Context"), 2)
     return text
 
 
@@ -3283,15 +3457,9 @@ def _goal_line_index(lines: List[str]) -> Optional[int]:
     return next((i for i, ln in enumerate(lines) if ln.strip() and not ln.strip().startswith("- rule:")), None)
 
 
-CODE_SPAN_RE = re.compile(r"(?<![`\\])(`+)(?!`).*?(?<!`)\1(?!`)")  # CommonMark: a whole, unescaped run opens; as long a run closes
-REF_LINK_RE = re.compile(r"\[[^\]]*\]\[[^\]]*\]")  # `[owner][signer]` — a reference link names its target elsewhere
-
-
-def _promise_slots(line: str, pattern) -> List[re.Match]:
-    """The slots of a Context line that are promises: not inside a code span (`` `[run: x]` `` quotes syntax) and not a link's
-    name (`[owner](https://…)`) — while a code span INSIDE a slot (``[run: `make test` → OK]``) is part of it (Codex, 2026-10-05)."""
-    quoted = [(m.start(), m.end()) for rx in (CODE_SPAN_RE, grammar.LINK_RE, REF_LINK_RE) for m in rx.finditer(line)]
-    return [m for m in pattern.finditer(line) if not any(a <= m.start() < b and m.end() <= b for a, b in quoted)]
+CODE_SPAN_RE = grammar.CODE_SPAN_RE  # one reader of promises lives in grammar: every door that holds one reads it so
+REF_LINK_RE = grammar.REF_LINK_RE
+_promise_slots = grammar.promise_slots
 
 
 def _case_promises(readme_body: str) -> List[Tuple[Tuple[str, str], str]]:
@@ -3515,7 +3683,8 @@ def _running_order_lines(case: Path, todo: grammar.Todo) -> List[str]:
         shown = ", ".join(r for r, _ in untyped[:4]) + (f" … +{len(untyped) - 4}" if len(untyped) > 4 else "")
         lines.append(f"{len(untyped)} tick(s) without a kind of evidence in the running phase — {shown} → el todo done N.M <kind> "
                      f"attaches it — words kept, no journal event (F20: the running phase holds the current form; closed phases stay as they are)")
-    lines += [_changed_line(*c, case=case) for c in _changed_proofs(case, todo)]  # L8: done against other bytes than lie there now
+    lines += [line for _, line in _changed_group_lines(case, _changed_proofs(case, todo),  # L8: done against other bytes
+                                                       lambda c: _changed_line(*c, case=case))]
     lines += [line for _, line in _not_a_file_lines(case, todo)]
     return lines
 
@@ -3631,11 +3800,22 @@ def _goal_text(goal: str) -> str:
     `[file: research/answer.md] [run: curl → 200]` — and the Digest holds the phase to it at close (the owner's
     word, 2026-09-16: the expectation lives at every size of the node). Unknown kinds are refused like at done."""
     goal = " ".join(goal.split())
-    for m in grammar.ANY_SLOT_RE.finditer(goal):
-        if m.group(1) not in grammar.EVIDENCE_KINDS:
-            raise StoreError(f"`[{m.group(1)}…]` is not a kind of proof — placeholders in a goal are [file: what] · [ref: what] · "
-                             f"[run: what] · [owner]; el help evidence", 2)
+    bad = grammar.unknown_slot(goal)
+    if bad is not None:
+        raise StoreError(_slot_refusal(bad, "a goal"), 2)
     return goal
+
+
+def _slot_refusal(word: str, where: str, ref: str = "") -> str:
+    """One voice for a promise of no kind, at every door that holds a promise (goal · expect · Context). In expect, brackets
+    are never text (every el before 1.89.0 reads them as slots there): a path in brackets goes into a note."""
+    low = word.lower()
+    hint = f" — kinds are lowercase: [{low}: …]" if low in grammar.EVIDENCE_KINDS and low != word else ""
+    text = (f"a path or a word in brackets goes into a note: el todo note {ref} \"…\"" if where == "expect" else
+            f"brackets that are text — a path like `studies/[id]/page.tsx`, a word like [draft] — pass as they are; a "
+            f"colon inside them reads as a promise: put that text in backticks")
+    return (f"`[{word}: …]` is not a kind of proof{hint} — a promise in {where} is [file: what] · [ref: what] · "
+            f"[run: what] · [owner]; {text} · a kind that is missing: el feedback \"…\" · el help evidence")
 
 
 def todo_show_all(case: Path) -> Outcome:
@@ -3644,10 +3824,39 @@ def todo_show_all(case: Path) -> Outcome:
     door to write — the line a `tail -1` reader keeps."""
     out = Outcome()
     body, _ = stamp.split(store.read(case, "TODO.md"))
+    body = _drawn_todo_view(case, body)  # a phase line follows its file's goal here too, written or not (F18, 2026-11-25)
     focus = _open_focus(case)  # names stored words and no door: printed as stored (Codex: nested «» exposed an item's text)
     out.say(*([Stored(focus), ""] if focus else []), *_stored(body.rstrip("\n")), "",
             'write: el todo add N "…" · el todo done N.M <kind> "what came out" · one item\'s card: el todo show N.M — el help todo')
     return out
+
+
+def journal_show(case: Path) -> Outcome:
+    """A bare `el log` shows the journal's newest entries, as a bare `el todo` shows the plan and a bare `el readme` the
+    README (a wall report, 2026-11-29: «wanted to read the last entries, typed el log — got argparse's `required: type,
+    text`»). The headlines the entry prints, then the door to write — the line a `tail -1` reader keeps."""
+    out = Outcome()
+    journal = grammar.parse_journal(store.read(case, "JOURNAL.md"))
+    path = _shown_path(case / "JOURNAL.md")
+    if journal.entries:
+        out.say(*_stored(*_journal_headlines(journal, ENTRY_LIMIT, path)), "")
+    else:
+        out.say(f"the journal is empty — {path}", "")
+    out.say(f'write: el log DECISION "what · instead of what · why" · el log PROBLEM "…" · el log RESULT "…" · the whole '
+            f'journal: {shlex.quote(path)} — el help journal')
+    return out
+
+
+def _drawn_todo_view(case: Path, body: str) -> str:
+    """TODO as a view prints it: the lines el draws drawn now from their sources — a phase line from its file's `goal:`
+    (F18) — whether or not this command may write (a look never writes; the file follows at the next write door)."""
+    try:
+        todo = grammar.parse_todo(body)
+        if todo.errors or not _derive_todo(case, todo):
+            return body
+        return render_todo(todo, _case_two_hands(case), _is_project(case))
+    except Exception:  # noqa: BLE001 — a view shows the file as stored rather than fail over a drawn line
+        return body
 
 
 def _open_focus(case: Path) -> str:
@@ -3690,8 +3899,11 @@ def phase_show(case: Path, n: int) -> Outcome:
             raise StoreError(f"no phase yet — open the first: el phase open 1 \"Name\" --goal \"…\"", 4)
         have = ", ".join(str(p.n) for p in sorted(todo.phases, key=lambda x: x.n))
         raise StoreError(f"no phase {n} in TODO.md (phases: {have}) — the whole plan: el todo", 4)
-    body = stamp.split(store.read(case, "TODO.md"))[0].rstrip("\n").split("\n")
-    start = phase.line - 1
+    # the phase line drawn now from its file's goal, written or not (F18 — the report of 2026-11-25)
+    body = _drawn_todo_view(case, stamp.split(store.read(case, "TODO.md"))[0]).rstrip("\n").split("\n")
+    # the line in the body shown — a redrawn TODO is rendered anew, and blank lines may move it (Codex, round 3)
+    start = next((i for i, ln in enumerate(body) if grammar.PHASE_LINE_RE.match(ln)
+                  and grammar.PHASE_LINE_RE.match(ln).group(2) == str(phase.n)), phase.line - 1)
     end = next((i for i in range(start + 1, len(body)) if body[i].startswith(("- [", "## ", "# "))), len(body))
     out.say(*_stored(*body[start:end]))
     pf = _phase_file(case, phase.n, phase.name)
@@ -3785,6 +3997,76 @@ def todo_expect(case: Path, ref: str, text: str) -> Outcome:
     return out
 
 
+def _refused_phase_calls(case: Path, n: int) -> List[dict]:
+    """The `el phase open N` and `el phase plan N` el refused this session for this case — what makes a later «phase N does
+    not exist» a consequence, not a new wall: the case and the number are the ones el resolved and parsed when it refused,
+    kept with the wall (as `_refused_adds` reads the adds). A wall of an older el carries no number and is not counted."""
+    found = []
+    for w in store.session_walls():
+        if w.get("cmd") != "phase" or w.get("action") not in ("open", "plan") or w.get("target") != str(n):
+            continue
+        try:
+            if not w.get("case") or Path(str(w.get("case"))).resolve() != case.resolve():
+                continue
+        except (OSError, ValueError):
+            continue
+        found.append(w)
+    return found
+
+
+def _refused_phase_cause(case: Optional[Path], n: int) -> str:
+    """Why phase N is not there when this session tried to make it — the cause, named at every door that answers «no phase
+    N» (a wall report, 2026-11-29; on this machine 44 of 176 refusals were such consequences, 44 of 44 after a refused
+    open or plan of the same phase in the same session). Said only while the phase is absent, so the old refusal is the
+    cause now, not a guess. The batch went out before the first answer was read — the door says how to keep the next
+    batch from running past it: `&&` stops at the first refusal, and a `|` between hides el's exit code."""
+    if case is None:
+        return ""
+    found = _refused_phase_calls(case, n)
+    caseless = [w for w in store.session_walls() if w.get("cmd") == "phase" and w.get("action") in ("open", "plan")
+                and w.get("target") == str(n) and not w.get("case")  # refused before its case was read (a `$` trace) —
+                and not w.get("case_named")]  # a call that named a case el could not find is not this one's (Codex, r5)
+    if not found and caseless:
+        last = caseless[-1]
+        when = str(last.get("ts", ""))[-5:]
+        return (f"this session el refused a `phase {last.get('action')} {n}` call{' at ' + when if when else ''} before it read "
+                f"the case — «{order._short(_wall_head(last), 100)}» — if it was this case's, phase {n} was never made: fix "
+                f"that call, then this one; calls that depend on each other chained with && — no | between them — stop at "
+                f"the first refusal")
+    if not found:
+        unread = _unread_walls()  # a call el refused before it could read it (`--goal` with no value): its phase unknown,
+        return (f"el refused {unread} call(s) this session before it could read them — a `phase open` or `plan` among "  # never
+                f"them? el feedback --wall lists them" if unread else "")  # guessed (Codex, acceptance of 1.89.0)
+    last = found[-1]
+    when = str(last.get("ts", ""))[-5:]
+    return (f"this session el refused a `phase {last.get('action')} {n}` call{' at ' + when if when else ''} — "
+            f"«{order._short(_wall_head(last), 100)}» — so phase {n} was never made: fix that call (its door is in its "
+            f"refusal), then this one; calls that depend on each other chained with && — no | between them — stop at the "
+            f"first refusal")
+
+
+def _no_phase_error(todo: grammar.Todo, n: int, case: Optional[Path] = None) -> StoreError:
+    """«phase N does not exist» for `todo add N` — the cause first where this session's refused open or plan of N is it."""
+    cause = _refused_phase_cause(case, n) if todo.phase(n) is None else ""
+    if cause.startswith("el refused"):  # calls el could not read: said beside the old door, not as the cause
+        return StoreError(f"{_no_phase_for_add(todo, n, case)} · {cause}", 4)
+    if cause:
+        e = StoreError(f"phase {n} does not exist — {cause} · not for a phase yet: el todo add later \"…\"", 4)
+        e.consequence = True  # not circling: named once, the batch behind it is the same miss
+        return e
+    return StoreError(_no_phase_for_add(todo, n, case), 4)
+
+
+def _no_phase_in_todo(case: Path, n: int) -> StoreError:
+    """«no phase N» for agree and note — with the cause where this session's refused open or plan of N is it."""
+    cause = _refused_phase_cause(case, n)
+    named = bool(cause) and not cause.startswith("el refused")
+    e = StoreError(f"no phase {n} in TODO.md — " + (cause if named else f"plan it first: el phase plan {n} \"Name\" --goal \"…\""
+                                                    + (f" · {cause}" if cause else "")), 4)
+    e.consequence = named
+    return e
+
+
 def _no_phase_for_add(todo: grammar.Todo, n: int, case: Optional[Path] = None) -> str:
     """Why `todo add N` has nowhere to go, and the door from each state (the polygon, 2026-10-07: Haiku and Sonnet sent
     items into phases they meant to plan next, read «phase 2 is missing or closed» and retried it three times — one line
@@ -3826,7 +4108,7 @@ def todo_add(case: Path, ref: str, text: str, before: Optional[str] = None, why:
     todo = _todo(case, out)
     phase = todo.phase(int(target))
     if phase is None or phase.done:
-        raise StoreError(_no_phase_for_add(todo, int(ref), case), 4)
+        raise _no_phase_error(todo, int(ref), case)
     text, due, after = _split_suffixes(text)
     at = len(phase.items)
     if before:
@@ -6377,7 +6659,9 @@ def _phase_name_refusal(verb: str, n: int, name: str, goal: Optional[str], reaso
     words = len(name.split())
     english = bool(re.fullmatch(r"[A-Za-z0-9 -]+", name))
     why = (f"{words} words, 1–3 fit" if english and words > 3 else "English, 1–3 words, letters, digits, hyphen")
-    keep = (f"--goal {_sh(goal)}" if goal else f"--goal {_sh(name)}") + (f" --why {_sh(reason)}" if reason else "")
+    given = goal if goal else name
+    flag = "--goal=" if given.startswith("-") else "--goal "  # `-rollout` is a value only so (Codex, round 4)
+    keep = f"{flag}{_sh(given)}" + (f" --why {_sh(reason)}" if reason else "")
     # every flag of the call stays in the printed command (the radio, Codex #40, 2026-11-07: `--why` of a detour was lost)
     where = ("the goal you gave stays" if goal else "the words in your language go into the goal") if not english or goal else \
         "a shorter name, the rest into the goal"
@@ -6530,7 +6814,7 @@ def phase_agree(case: Path, n: int, text: str) -> Outcome:
     todo = _todo(case, out)
     phase = todo.phase(n)
     if phase is None:
-        raise StoreError(f"no phase {n} in TODO.md — plan it first: el phase plan {n} \"Name\" --goal \"…\"", 4)
+        raise _no_phase_in_todo(case, n)
     if phase.done:
         raise StoreError(f"phase {n} {phase.name} is closed — its scope is history; the next one: el phase plan N \"Name\"", 4)
     out.lines += log(case, "DECISION", f"объём фазы {n} утверждён владельцем: «{text}»", f"p{n}").lines
@@ -6556,7 +6840,7 @@ def phase_note(case: Path, n: int, text: str, edit: Optional[int] = None, drop: 
     todo = _todo(case, out)
     phase = todo.phase(n)
     if phase is None:
-        raise StoreError(f"no phase {n} in TODO.md — plan it first: el phase plan {n} \"Name\" --goal \"…\"", 4)
+        raise _no_phase_in_todo(case, n)
     if phase.done:
         raise StoreError(f"phase {n} {phase.name} is closed — its notes live in its file: phases/{_phase_file(case, n, phase.name).name}", 4)
     k = drop if drop is not None else edit
@@ -6931,9 +7215,10 @@ def phase_close(case: Path, n: int, summary: str, reflect: Optional[str] = None,
         owed = [it for it in grammar.flat(phase.items) if it.done and not it.accepted]
         missing.append(f"phase {n}: done items not accepted — {', '.join(unaccepted)} (this case's rule: two hands): "
                        + _second_hand_doors(owed, unaccepted[0], unaccepted[0] if len(owed) == 1 else ", ".join(unaccepted)))
-    for _, it, path, was, now in _changed_proofs(case, todo, [phase]):  # L8: the close would stand on bytes nobody claimed
-        ref = it.ref
-        missing.append(f"phase {n}: {ref} proof {path} changed since done (#{was} → now #{now}) — {_changed_moves(ref, path, case, was)}")
+    for _, line in _changed_group_lines(case, _changed_proofs(case, todo, [phase]),  # L8: bytes nobody claimed
+                                        lambda c: f"{c[1].ref} proof {c[2]} changed since done (#{c[3]} → now #{c[4]}) — "
+                                                  f"{_changed_moves(c[1].ref, c[2], case, c[3])}"):
+        missing.append(f"phase {n}: {line}")
     for _, it, path, was in _gone_proofs(case, todo, [phase]):  # L8: a gone proof is no version — the close would stand on nothing
         missing.append(f"phase {n}: {it.ref} proof {path} is gone (done against #{was}) — {_gone_moves(case, it.ref, path, was)}")
     if missing:  # the first reason on the first line — a `head -1` reader met only «cannot close phase N:» (the polygon)
@@ -7511,11 +7796,11 @@ def _readme_links(case: Path, line: str, name: str, out: Outcome) -> str:
     blank = "".join(seg if not code else " " * len(seg) for seg, code in order.outside_code(line))
     fixed, dead, cuts = [], [], []
     for m in order.LINK_RE.finditer(blank):  # the pattern `check` reads links with — one owner of the rule
-        target = m.group(2)
-        if re.match(r"^[a-z][a-z0-9+.-]*:", target) or target.startswith("#"):
+        t = order.link_parts(m.group(2), case)
+        if t is None:
             continue
-        path, hash_, frag = target.partition("#")
-        if not path or (case / path).exists():
+        path = t.path
+        if (case / path).exists():
             continue
         found = next((p for p in _relink_places(case, path) if p.exists()), None)
         if found is None:
@@ -7523,7 +7808,7 @@ def _readme_links(case: Path, line: str, name: str, out: Outcome) -> str:
             continue
         rel = Path(os.path.relpath(found, case)).as_posix()
         fixed.append((path, rel))
-        cuts.append((m.start(2), m.end(2), f"{rel}{hash_}{frag}"))
+        cuts.append((m.start(2), m.end(2), t.with_path(rel)))
     for start, end, new in reversed(cuts):
         line = line[:start] + new + line[end:]
     if dead:
@@ -7715,7 +8000,7 @@ def readme_touch(case: Path) -> Outcome:
     out = Outcome()
     _readme_sections(case, out)
     _write_readme(case, _readme_text(case, out), out, anchor=True)
-    out.say("README State: confirmed current — `as of` anchored to the newest journal entry, nothing else changed")
+    out.say("README State: confirmed current — `as of` anchored to the newest journal entry, nothing else in README changed")
     _walls_question(out)
     return out
 
@@ -7850,7 +8135,9 @@ _TRANSLIT = {
 
 
 def _slug(name: str) -> str:
-    latin = "".join(_TRANSLIT.get(ch, ch) for ch in name.lower())
+    # NFC first: macOS and dictation may hand `й` as `и` + a combining breve, and the folder came out `svoi-stva` for
+    # `Свойства` (found 2026-11-30, asking whether a phase name could take the owner's words)
+    latin = "".join(_TRANSLIT.get(ch, ch) for ch in unicodedata.normalize("NFC", name).lower())
     return re.sub(r"[^a-z0-9]+", "-", latin).strip("-")
 
 
@@ -8787,12 +9074,19 @@ def _rewrite_links(text: str, base: Path, src: Optional[Path] = None, dst: Optio
 
     def fix(m):
         nonlocal count
-        name, target = m.group(1), m.group(3)
-        if re.match(r"^[a-z][a-z0-9+.-]*:", target) or target.startswith("#"):
+        name = m.group(1)
+        # the moved file is named whole (`a:1.md`) or with a cited line cut off (`code.md:3`): either reading that is
+        # the moved file moves; else the reading the file system confirms (Codex, acceptance of 1.89.0)
+        readings = order.link_readings(m.group(3))
+        if readings and order._exists(base / readings[0].path):  # a file named so whole is there: the link means it, and
+            readings = readings[:1]  # only its own move takes it (Codex: `a.md:7` beside `a.md` followed `a.md`)
+        hit = next((r for r in readings if src is not None and (base / r.path).resolve() == src.resolve()), None)
+        t = hit or order.link_parts(m.group(3), base)
+        if t is None:  # a URL, a scheme, an anchor here
             return m.group(0)
-        path, _, anchor = target.partition("#")
+        path = t.path
         resolved = (base / path).resolve()
-        if src is not None and resolved == src.resolve():
+        if hit is not None:
             new = os.path.relpath(dst, new_base or base)
             if names and name in (src.name, path) and src.name != dst.name:
                 name = dst.name if name == src.name else new  # the name spelled the file: it follows the file
@@ -8803,7 +9097,7 @@ def _rewrite_links(text: str, base: Path, src: Optional[Path] = None, dst: Optio
         if new == path:
             return m.group(0)
         count += 1
-        return f"{'' if name is None else '[' + name}{m.group(2)}{new}{'#' + anchor if anchor else ''}{m.group(4)}"
+        return f"{'' if name is None else '[' + name}{m.group(2)}{t.with_path(new)}{m.group(4)}"
 
     text = "".join(seg if code else NAMED_TARGET_RE.sub(fix, seg) for seg, code in order.outside_code(text))
     return text, count
@@ -8907,6 +9201,13 @@ def relink(case: Path, old: str, new: str) -> Outcome:
     2026-10-08: two agents tried both forms of a dead `.howto` link and met «inside the case folder only»)."""
     out = Outcome()
     retire = new.strip().lower() == "none"
+    cited = order._LINE_TAIL_RE.match(old.strip())
+    if cited and not any(p.exists() for p in _relink_places(case, old.strip())):
+        # `el relink docs/old.py:12 docs/new.py` — the line is a link's tail, not the file (Codex, acceptance of 1.89.0:
+        # «no links pointed at it» while `[x](old.py:12)` stayed): read as the file; every link keeps its own line
+        out.say(f"`{old.strip()}` read as {cited.group('path')} — a cited line ({cited.group('tail')}) is a link's tail, "
+                f"each link keeps its own")
+        old = cited.group("path")
     src = _relink_source(case, old)
     shown = Path(os.path.relpath(src, case)).as_posix()
     if src.is_dir():
@@ -9016,9 +9317,10 @@ def _retire_links(text: str, base: Path, src: Path):
         target = m.group(3)
         if m.start(2) in code_at or m.group(1) is None:
             return m.group(0)
-        if re.match(r"^[a-z][a-z0-9+.-]*:", target) or target.startswith("#"):
-            return m.group(0)
-        if (base / target.partition("#")[0]).resolve() != src.resolve():
+        readings = order.link_readings(target)
+        if readings and order._exists(base / readings[0].path):
+            readings = readings[:1]
+        if not any((base / r.path).resolve() == src.resolve() for r in readings):
             return m.group(0)
         count += 1
         return f"`[{m.group(1).replace('`', '')}]({target})`"
@@ -9272,19 +9574,21 @@ def _refresh_readme(case: Path, out: Outcome, look: bool = False) -> str:
     body, _ = stamp.split(store.read(case, "README.md"))
     derived = _derive_readme(case, body)
     _say_drawn_edits(out)
+    shown = body
     if derived != body:
         try:
             out.absorb(store.write(case, "README.md", derived))
             out.say("README refreshed: Links from the files' summary lines · last: from the journal")
             _refresh_parents(case, out)
-            return derived
+            shown = derived
         except StoreError as e:
             if getattr(e, "denied", False):  # the system let nothing be written: a look says it once in its own line,
                 if not look:                 # a write command is refused whole and put back (not a warning after «moved»)
                     raise
             else:
                 out.warn(f"README not refreshed — {e}")
-    return body
+    _redraw_todo(case, out, look=look)  # whether or not README changed (Codex, 2026-11-30)
+    return shown
 
 
 def _close_command(case: Path, p: grammar.Phase, journal: Optional[grammar.Journal]) -> str:
@@ -10325,9 +10629,12 @@ def check(root: Path, only: Optional[Path] = None, everything: bool = False) -> 
                         f"closed phases stay as they are)")
                 errors += 1
             by_file: Dict[tuple, list] = {}  # L8: done against other bytes — one line per changed file, every item on it
+            olds: Dict[tuple, list] = {}
             for p_, it, path, was, now in _changed_proofs(case, store.todo_of(case)):  # (a report, 2026-11-04: two items
-                by_file.setdefault((path, was, now), []).append(it)  # on one file came as two lines, one never seen)
-            for (path, was, now), items in by_file.items():
+                by_file.setdefault((p_.n, path, now), []).append(it)  # on one file came as two lines, one never seen) — by
+                olds.setdefault((p_.n, path, now), []).append(was)  # phase and version now: done takes one phase a call
+            for (pn_, path, now), items in by_file.items():
+                was = "/#".join(dict.fromkeys(olds[(pn_, path, now)]))
                 ref = ", ".join(it.ref for it in items)
                 if len(items) == 1:
                     out.say(f"x {case.name}/TODO.md: F20 · {ref} proof {path} changed since done (#{was} → now #{now}) → "
@@ -10350,6 +10657,7 @@ def check(root: Path, only: Optional[Path] = None, everything: bool = False) -> 
         readme_text_ = store.read(case, "README.md") if store.file_path(case, "README.md").exists() else ""
         for folder in sorted(case.iterdir()):
             if (not folder.is_dir() or folder.name.startswith(".") or folder.name == "phases"
+                    or folder.name in order.PARKED_DIRS  # parking asks for no Links line (Codex, acceptance of 1.89.0)
                     or store.is_case_dir(folder) or case == store.project_case(root)):
                 continue
             if f"{folder.name}/" not in readme_text_:

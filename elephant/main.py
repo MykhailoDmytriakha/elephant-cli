@@ -15,9 +15,11 @@ EXAMPLES = """examples
   el log DECISION "chose X over Y because Z"
   el log DECISION "only one folder lands there" --corrects "64 folders"   a decision that turned out wrong: README shows the correction
   el log RESULT "p95 dropped 120 → 48 ms"  ·  el log RESULT 'what came out' 'root: …' 'fix: …'   a quoted phrase per line
+  el log                               the journal's newest entries — a bare el log reads, as a bare el todo shows the plan
   el todo add 3 "write the parser"      el todo done 3.1 run:"python3 -m unittest → 12 OK" "parser passes"   done = KIND of evidence + what came out (→ RESULT)
   el todo done 2.4 file:evidence/receipt.pdf "fee paid" · el todo done 2.5 ref:R000123-000001 "request filed" · el todo done 2.6 owner "agreed with the clerk"
   el todo done 3.1-3.5 run:"make check → OK" "pre-flight verified" · el todo reopen 3.1-3.6 "drift" · el todo cancel 3.2, 3.4 "why"   a range or list: one journal line
+  el todo done 2.1-2.4 file:think/log.md "the log after asker 5"   a proof file grew: its new version for every item on it, one RESULT
   el help evidence                      the four kinds — file · ref · run · owner — who can check each, what the tool checks
   el todo edit 3.1 "new text" · el todo move 3.7 3.2 (before 3.2; or `last`) · el todo drop 3.4   numbers never change
   el todo add 3 "send the material — due: 2026-09-09" · el todo due 3.2 2026-09-12 · el todo cancel 3.5 "no longer needed"
@@ -123,6 +125,11 @@ def usage_error(prog: str, message: str) -> str:
         lines += [f"  {ln}" if ln else "" for ln in knowledge.TOPICS[cmd].splitlines()]
     elif cmd:
         shown = examples_for(cmd)
+        action = _called_action(cmd)
+        if action:  # the action called, when it has examples of its own (a wall report, 2026-11-29: `phase close --result`
+            lead = [ln for ln in shown if ln.startswith(f"el {cmd} {action} ")]  # answered with twelve lines of every
+            own = [ln for ln in shown if re.search(rf"(^|\s)el {re.escape(cmd)} {re.escape(action)}(\s|$)", ln)]
+            shown = lead or own or shown  # phase action; a line led by another action is that action's (Codex)
         if shown:
             lines.append("  examples:")
             lines += [f"    {ln}" for ln in shown]
@@ -200,6 +207,18 @@ def _also_names(parser: argparse.ArgumentParser, name: str) -> Optional[str]:
     return f"`{word}` also names " + " · ".join(h for h, _ in other) + (f" — {' · '.join(doses)}" if doses else "")
 
 
+CALLED: List[str] = []  # the words of the call being parsed: a usage refusal shows the examples of the action called
+
+
+def _called_action(cmd: str) -> Optional[str]:
+    """The word after `cmd` in the call being parsed, when it is a word (not a flag) — the action a usage refusal names."""
+    # the word right after the command, never past a flag: which later word is a flag's value is argparse's to know
+    # (Codex, round 4: `phase --result open close` read `open`; the lesson of 2026-10-12 — name, do not guess)
+    at = next((i for i, w in enumerate(CALLED) if w == cmd and not (i and CALLED[i - 1] in ("--case",))), None)
+    nxt = CALLED[at + 1] if at is not None and at + 1 < len(CALLED) else None
+    return nxt if nxt and not nxt.startswith("-") else None
+
+
 class Parser(argparse.ArgumentParser):
     """argparse with el's voice. A wrong call is a StoreError (exit 2, C4/C5) — what is missing, the
     examples, the recovery — never the library's bare `usage:` line: for the agent who typed `el feedback`
@@ -211,6 +230,8 @@ class Parser(argparse.ArgumentParser):
 
     def parse_known_args(self, args=None, namespace=None):  # what run() calls: the words are kept for the doors too
         self._argv = list(args) if args is not None else sys.argv[1:]
+        if self.prog == "el":
+            CALLED[:] = self._argv
         return super().parse_known_args(args, namespace)
 
     def error(self, message: str):
@@ -315,9 +336,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"elephant {__version__}")
     sub = p.add_subparsers(dest="cmd")
 
-    s = sub.add_parser("log", help="add a journal event: PHASE · DECISION · PROBLEM · RESULT", allow_abbrev=False)
-    s.add_argument("type")
-    s.add_argument("text")
+    s = sub.add_parser("log", help="add a journal event: PHASE · DECISION · PROBLEM · RESULT — bare: the newest entries", allow_abbrev=False)
+    s.add_argument("type", nargs="?")
+    s.add_argument("text", nargs="?")
     s.add_argument("--phase", help="p1, 1, an item number like 3.2 or 3.2.1 (its phase) or a unique phase name (default: the open phase); e.g. `el log --phase p1 DECISION \"…\"`")
     s.add_argument("--corrects", metavar="WORDS", help="DECISION only: words of an earlier decision this one corrects — README "
                                                        "then shows the correction, the journal keeps both (F8)")
@@ -344,6 +365,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("n", type=int)
     s.add_argument("text", nargs="?", default="", help="name for plan/open (open takes it from the plan when omitted), summary for close, why for cancel, the note for note")
     s.add_argument("--goal", help="one line; required for a new phase unless it was planned with one")
+    s.add_argument("--result", help="close only: what the phase delivered — the same words as the summary after N, for the "
+                                    "habit of naming it (a wall report, 2026-11-29: `phase close 1 --result …` met «unrecognized»)")
     s.add_argument("--reflect", help="close only: the lesson about how you worked — logged as `DECISION · reflect: …` in the same command (P8)")
     s.add_argument("--align", help="close only: what changes in the next plan — logged as `DECISION · align: …` in the same command (P8)")
     s.add_argument("--why", help="open only: what came up that makes this phase run now — the planned ones below stay planned (F24), the phase in flight pauses for it and resumes when it ends (F26)")
@@ -430,7 +453,7 @@ def build_parser() -> argparse.ArgumentParser:
 # line is not editable afterwards (feedback 2026-09-08: «заплатить $150 …» landed as «заплатить  …»).
 # What survives of the swallowed word is a trace; a text with a trace is refused, not recorded.
 SHELL_TRACES = grammar.SHELL_TRACES  # read at the write door; the doors el prints ask the same list (order.py)
-TEXT_ARGS = ("text", "goal", "a", "b", "c", "name", "summary", "title", "expected", "actual", "why", "acceptance", "repro", "note", "expect", "reflect", "align", "fact", "howto", "run", "check")
+TEXT_ARGS = ("text", "result", "goal", "a", "b", "c", "name", "summary", "title", "expected", "actual", "why", "acceptance", "repro", "note", "expect", "reflect", "align", "fact", "howto", "run", "check")
 
 
 TWO_HANDS_SAID = ("this case asks two hands: a fresh session accepts each done item (el todo brief N.M), the owner agrees "
@@ -506,7 +529,7 @@ OPTION_ACTIONS = {
     "todo": {"before": ("add",), "why": ("add",), "note": ("add",), "expect": ("add",), "fact": ("add", "done"),
              "edit": ("note",), "drop": ("note",), "check": ("hold",), "by": ("accept", "reopen"),
              "run": ("accept", "reopen"), "sample": ("brief",)},
-    "phase": {"goal": ("plan", "open"), "why": ("open",), "reflect": ("close",), "align": ("close",), "rest": ("close",),
+    "phase": {"goal": ("plan", "open"), "why": ("open",), "result": ("close",), "reflect": ("close",), "align": ("close",), "rest": ("close",),
               "howto": ("close",), "edit": ("note",), "drop": ("note",), "path": ("close",)},
     "case": {"goal": ("new",), "root": ("new",), "all": ("list",)},  # Codex acceptance: `case cancel --goal …` closed the case
     "readme": {"file": (None,), "phases": ("add", "edit")},  # None — the bare call: `el readme --file x` writes, `readme set … --file x` dropped it
@@ -867,6 +890,9 @@ def _run(argv=None) -> int:
         unused = _unused_option(args)
         if unused is not None:
             raise unused
+        if args.cmd == "log" and args.type is not None and args.text is None:  # a type with no words: a usage, before any
+            raise StoreError(usage_error("el log", "the following arguments are required: text"), 2,  # case is looked up
+                             recovery=usage_recovery("el log"))
         shown = False  # a bare `el readme` that shows, not writes — a look that refreshes is not a write aimed at the case
         tag = ""  # the case a write through the hand went into, when another case is open — the output's first line says it
         trace = shell_trace(args)
@@ -929,7 +955,14 @@ def _run(argv=None) -> int:
             try:
                 project = store.find_root().parent
             except StoreError:
-                project = Path.cwd()
+                project = _git_top(Path.cwd())
+            if project is None:  # a wall report, 2026-11-29: run in a folder of projects, it created CLAUDE.md there, and
+                # every project below read the block — Claude Code reads the instruction files of every parent folder
+                raise StoreError(f"no project here — no .cases/ in {_shown_dir(Path.cwd())} or above, and no git repository: "
+                                 f"el onboarding writes the block into the instruction file agents read for a project "
+                                 f"(CLAUDE.md · AGENTS.md · GEMINI.md), and every folder below would read it too — nothing "
+                                 f"was written; run it in the project's folder · or the first case writes it there: el case "
+                                 f"new \"name\" --goal \"…\" · to paste it yourself: el onboarding --show", 4)
             print("\n".join(onboarding.write(project)))
             return 0
         if args.cmd == "doctor":
@@ -947,7 +980,7 @@ def _run(argv=None) -> int:
                 out = commands.project_new(root, args.name, args.goal)
                 if store.LAST_DENIED is not None:  # a write denied on the way: no «created» over it
                     raise store.LAST_DENIED
-                out.say(*store.hold_said(root, root.parent))
+                out.say(*store.hold_said(root, root.parent), *store.env_case_said(root.parent))  # EL_CASE decides (Codex, r5)
                 store.mark_wrote(root, root.parent)  # the session that opened the case wrote it
                 print("\n".join(out.lines))
                 if commands._default_rules():  # said in root mode too (feedback 2026-10-08: unsaid, the agent added the line again)
@@ -960,7 +993,10 @@ def _run(argv=None) -> int:
                 raise store.LAST_DENIED
             unkept = store.hold_said(root, case)  # the session that opened the case holds it (feedback 2026-09-27)
             store.mark_wrote(root, case)  # and wrote it — what another session's note may say
-            said = [f"created: {case.relative_to(root.parent)} — now `el phase open 1 <Name> --goal \"…\"`", *unkept]
+            # the moment a batch is born: 6 of 7 cascades on this machine started at the first `phase open` of a new case,
+            # its adds sent in the same shell call (2026-11-30) — `&&` stops them at a refused open; a `|` would hide it
+            said = [f"created: {case.relative_to(root.parent)} — now `el phase open 1 <Name> --goal \"…\"`; its items in "
+                    f"the same call: `… && el todo add 1 \"…\"` — && stops at a refusal (no | between: a pipe hides it)", *unkept]
             known = commands.knowledge_line(root)
             if known:  # the moment a task starts: what the project already knows (the polygon, 2026-10-08)
                 said.append(known)
@@ -1013,9 +1049,16 @@ def _run(argv=None) -> int:
                     only = None  # nothing in hand (every case closed): the whole workspace
             out = commands.check(root, only, everything=args.all)
         else:
-            case = store.hand(root, args.case, look=args.cmd in (None, "status"))
+            case = store.hand(root, args.case, look=args.cmd in (None, "status")  # a bare `el log` reads like the entry:
+                              or (args.cmd == "log" and args.type is None))  # a closed case's journal too (Codex)
             if args.cmd is None or args.cmd == "status":
                 out = commands.entry(root, case)
+            elif args.cmd == "log" and args.type is None:  # bare: the journal's newest entries, as a bare `el todo` the plan
+                if args.phase is not None or args.corrects is not None:  # `--phase=` too (Codex, round 4)
+                    raise StoreError(f"bare el log shows the journal and takes no --{'phase' if args.phase is not None else 'corrects'} "
+                                     f"— nothing was written; an event: el log DECISION \"…\" --phase N", 2,
+                                     recovery="el help journal · el log -h")
+                out = commands.journal_show(case)
             elif args.cmd == "log":
                 out = commands.log(case, args.type, args.text, args.phase, typed=True, corrects=args.corrects)
             elif args.cmd == "todo" and args.action is None:  # bare: the plan, as a bare `el readme` shows the README
@@ -1100,14 +1143,22 @@ def _run(argv=None) -> int:
                 elif args.action == "resume":
                     out = commands.phase_resume(case, args.n)
                 elif args.action == "plan":
-                    if not args.text:
-                        raise StoreError("phase plan needs a name: `el phase plan 3 \"Rollout\" --goal \"one line\"`", 2)
+                    if not args.text:  # the phase and the goal given stay in the door (Codex, acceptance of 1.89.0:
+                        given = " ".join((args.goal or "").split())  # one line, as the plan stores it (Codex, round 3)
+                        goal = shlex.quote(given) if given else '"one line"'  # it planned phase 3 «Rollout»)
+                        flag = "--goal=" if given.startswith("-") else "--goal "  # `-rollout` is a value only so
+                        raise StoreError(f"phase plan needs a name: `el phase plan {args.n} \"Name\" {flag}{goal}` — "
+                                         f"English, 1–3 words: it names the file phases/{args.n}-name.md", 2)
                     out = commands.phase_plan(case, args.n, args.text, args.goal)
                 elif args.action == "cancel":
                     out = commands.phase_cancel(case, args.n, args.text)
                 elif args.action == "note":
                     out = commands.phase_note(case, args.n, args.text, edit=args.edit, drop=args.drop)
                 else:
+                    if args.result and args.text and " ".join(args.result.split()) != " ".join(args.text.split()):
+                        raise StoreError(f"phase close got two summaries — «{args.text}» and --result «{args.result}» — nothing "
+                                         f"was written; one of them: el phase close {args.n} \"what it delivered\"", 2)
+                    args.text = args.text or args.result  # `--result` is the summary by another name (2026-11-29)
                     if not args.text:
                         raise StoreError(f"phase close needs a summary: `el phase close {args.n} \"what it delivered\"`", 2)
                     out = commands.phase_close(case, args.n, args.text, reflect=args.reflect, align=args.align, rest=args.rest,
@@ -1222,9 +1273,15 @@ def _run(argv=None) -> int:
                     else {"parsed": "no"})  # a call el could not read: said as such, never guessed (round 3)
             if call.get("cmd") == "todo" and call.get("action") == "add":  # what the add read — the add's own reader
                 call["target"] = commands.add_target(str(call.get("ref") or ""))
+            if call.get("cmd") == "phase" and call.get("action") in ("open", "plan"):  # the phase it meant to make: a later
+                call["target"] = str(getattr(parsed, "n", ""))  # «phase N does not exist» names this refusal (2026-11-30)
+            if parsed is not None and (getattr(parsed, "case", None) or getattr(parsed, "case_after", None)):
+                call["case_named"] = "yes"  # it named a case, found or not: never counted as another case's (Codex, r5)
             seen = store.record_wall(called, e.code, "\n".join(_refusal_lines(e, [])),  # the refusal itself, first line first
                                      case=_wall_case(parsed, locals().get("case")), call=call)
-            if seen.again >= 2:  # el sees it circling (the polygon, 2026-10-07: the same refusal three times, no report)
+            # a consequence of a refusal el already named is no circling: the batch went out before the first answer was read
+            # (a wall report, 2026-11-29: four adds after one refused open each asked «the same wall 2/3/4 times»)
+            if seen.again >= 2 and not getattr(e, "consequence", False):  # el sees it circling (the polygon, 2026-10-07)
                 lines = _refusal_lines(e, restored, seen=seen)
         if args is not None and args.cmd in (None, "status") and e.code == 4 and "every case here is closed" in str(e):
             try:  # the moment a new task begins in a finished project: what it already knows, above the door (2026-10-08)
@@ -1344,6 +1401,23 @@ def _shown(path: Path) -> str:
         return path.resolve().relative_to(Path.cwd().resolve()).as_posix()
     except ValueError:
         return str(path)
+
+
+def _git_top(start: Path) -> Optional[Path]:
+    """The nearest folder at or above `start` that holds a git repository (`.git`, a folder or a worktree's file) — the
+    project a bare `el onboarding` writes into when no `.cases/` exists yet; None when there is none."""
+    for d in (start, *start.parents):
+        if (d / ".git").exists():
+            return d
+    return None
+
+
+def _shown_dir(d: Path) -> str:
+    """A folder as a person reads it: from the home folder when it is under it."""
+    try:
+        return "~/" + d.resolve().relative_to(Path.home().resolve()).as_posix()
+    except ValueError:
+        return str(d)
 
 
 def _root_or_create() -> Path:

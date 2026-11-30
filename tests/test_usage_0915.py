@@ -45,11 +45,13 @@ class UsageVoice(unittest.TestCase):
         self.assertIn("el help errors", err)
         self.assertFalse(self.pool.exists(), "nothing was written")
 
-    def test_bare_log_shows_its_examples_and_topic(self):
-        code, out, err = run("log")
+    def test_log_without_its_text_shows_its_examples_and_topic(self):
+        # a bare `el log` shows the journal since 2026-11-30 (a wall report: «wanted the last entries, met argparse»);
+        # a type with no text is still a call missing its words
+        code, out, err = run("log", "DECISION")
         self.assertEqual(code, 2)
         self.assertEqual(out, "")
-        self.assertIn("ERROR [exit 2] el log: the following arguments are required: type, text", err)
+        self.assertIn("ERROR [exit 2] el log: the following arguments are required: text", err)
         self.assertIn("examples:", err)
         self.assertIn('el log DECISION "chose X over Y because Z"', err)
         self.assertIn("recovery: el help journal · el log -h", err)

@@ -54,7 +54,7 @@ class Expect(Base):
         self.assertEqual(grammar.expected_kinds("a [file: x] b [owner] c [run: k6 → 1]"), [("file", "x"), ("owner", ""), ("run", "k6 → 1")])
         code, _, err = run("todo", "expect", "1.1", "a screenshot [photo: x]")
         self.assertEqual(code, 2)
-        self.assertIn("`[photo…]` is not a kind of proof", err)
+        self.assertIn("`[photo: …]` is not a kind of proof", err)  # one voice for goal · expect · Context (2026-11-30)
         r = grammar.parse_todo("# T\n\n- [ ] 1 B\n  - [ ] 1.1 a\n    - expect: x [photo: y]\n")
         self.assertTrue(any("is not a kind of proof" in f.message for f in r.errors), "the parser refuses it too")
         code, out, _ = run("todo", "expect", "1.1", "")

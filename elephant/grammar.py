@@ -171,7 +171,34 @@ POCKET_KINDS = ("why", "note", "expect", "result", "fact")  # the agent's pocket
 # F22 `expect:` — what done will look like, written BEFORE the work; the proofs it names stand in brackets,
 # `[file: docs/x.md] [run: k6 → p95] [owner]`, so `done` can hold the record to its own promise.
 EXPECT_SLOT_RE = re.compile(r"\[(file|ref|run|owner)(?::\s*([^\]]*))?\]")
-ANY_SLOT_RE = re.compile(r"\[([a-z][a-z-]*)(?::[^\]]*)?\]")
+# The door of an `expect:` line stays as strict as every el before 1.89.0 reads it (F22 there refuses any lowercase
+# `[word]` that is no kind): a TODO with `[id]` in an expect line is unparsable to an older el on another machine, and
+# its writes are refused or rebuilt (Codex, 2026-11-30: the Cyrillic phase name went into .recover.md the same way).
+# A goal and a Context line take brackets as text (`unknown_slot`) — older el never reads slots there.
+EXPECT_DOOR_SLOT_RE = re.compile(r"\[([a-z][a-z-]*)(?::[^\]]*)?\]")
+CODE_SPAN_RE = re.compile(r"(?<![`\\])(`+)(?!`).*?(?<!`)\1(?!`)")  # CommonMark: a whole, unescaped run opens; as long a run closes
+REF_LINK_RE = re.compile(r"\[[^\]]*\]\[[^\]]*\]")  # `[owner][signer]` — a reference link names its target elsewhere
+PROMISE_WORD_RE = re.compile(r"\[([A-Za-z][\w-]*):[^\]]*\]")  # `[word: …]` — the shape of a promise of a kind
+
+
+def promise_slots(line: str, pattern) -> List["re.Match"]:
+    """The bracketed slots of a line that are promises: not inside a code span (`` `[run: x]` `` quotes syntax) and not a
+    link's name (`[owner](https://…)`) — while a code span INSIDE a slot (``[run: `make test` → OK]``) is part of it
+    (Codex, 2026-10-05)."""
+    quoted = [(m.start(), m.end()) for rx in (CODE_SPAN_RE, LINK_RE, REF_LINK_RE) for m in rx.finditer(line)]
+    return [m for m in pattern.finditer(line) if not any(a <= m.start() < b and m.end() <= b for a, b in quoted)]
+
+
+def unknown_slot(text: str) -> Optional[str]:
+    """The first `[word: …]` of a goal, an `expect:` or a Context line whose word is no kind of proof — one reader for
+    every door that holds a promise (a wall report, 2026-11-30: the goal `Wire studies/[id]/page.tsx [run: jest]` was
+    refused for `[id…]`, a Next.js route folder; the Context door had stopped reading `[docs]` as a slot on 2026-10-05,
+    the goal and expect doors had not — a fix at one door). A bracketed word without a colon is text unless it is a kind
+    itself (`[owner]`, `[run]`); a kind is lowercase, and `[Run: …]` is named so the agent writes `[run: …]`."""
+    for m in promise_slots(text, PROMISE_WORD_RE):
+        if m.group(1) not in EVIDENCE_KINDS:
+            return m.group(1)
+    return None
 
 
 def expected_kinds(expect: str):
@@ -670,10 +697,10 @@ def parse_todo(text: str) -> Todo:
         elif pocket == "expect":
             if node.expect:
                 r.error("F22", i, f"item {node.ref} has two `expect:` lines — one expectation per item, several proofs inside it")
-            for m2 in ANY_SLOT_RE.finditer(val):
-                if m2.group(1) not in EVIDENCE_KINDS:
-                    r.error("F22", i, f"item {node.ref}: `[{m2.group(1)}…]` is not a kind of proof — "
-                                      f"placeholders are [file: …] [ref: …] [run: …] [owner]")
+            bad = unknown_slot(val)
+            if bad is not None:
+                r.error("F22", i, f"item {node.ref}: `[{bad}: …]` is not a kind of proof — "
+                                  f"placeholders are [file: …] [ref: …] [run: …] [owner]")
             node.expect = val
         else:
             node.notes.append(val)

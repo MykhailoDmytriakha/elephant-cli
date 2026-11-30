@@ -148,7 +148,9 @@ check · a second copy of the stamp.""",
    thing fits together: `el help model`. The line under Order may be a `hint:` — el saw something in the case you
    can do better; do it, or say why not. Every 10 el calls of a session the next command on the case adds two
    `recite` lines — where you stand, and what is not ticked since your last done (EL_RECITE=0 switches it off). How strong agents lead a case: `el help practice`.
-2. Work as usual. When something is worth remembering — `el log <TYPE> "…"`.
+2. Work as usual. When something is worth remembering — `el log <TYPE> "…"`. Commands that depend on each other in
+   one shell call go with `&&` — no `|` between them (a pipe hides el's exit code): a refused `phase open` then
+   stops the adds behind it, instead of each one failing on the phase that was never made.
 3. Every new file in docs/ research/ … starts with `summary: <one line>` right under its title —
    README Links is rendered from those lines, so the map never rots (F14).
 4. .howto/ is what this project already knows how to do, one recipe per task — the `howto:` line of the entry names
@@ -202,10 +204,13 @@ old runs and accepted proofs kept on purpose are not asked to change. `el order`
   link → `el relink old none` turns those links into literal text (the words stay, the claim of
   a file goes). In the journal only file-looking targets count (`docs/x.md`, not `path`).
   A link may name a file of the project outside the case (`../../.howto/x.md`): give relink the path as Order
-  prints it; read two ways that both have links, it asks for the absolute path rather than guess.
+  prints it; read two ways that both have links, it asks for the absolute path rather than guess. A line cited
+  after the path — `file.py:514`, `:12-30`, `#L514` — and CommonMark's `<path>` point at the file: live while it
+  is there, and `el mv` carries the tail and the form along.
 - a file nothing in the work points at (F21) → link it from an item, a phase file or a decision
   (RESULT/DECISION evidence counts, the rendered index and plain journal chatter do not), park it
-  in archive/ (`el mv`), or delete it. Shown, never deleted by el.
+  in archive/ (`el mv`), or delete it. Shown, never deleted by el. archive/ is parking, like legacy/: what lies
+  there is checked by nothing (summary, copies, the folder's description) — a proof parked there keeps its version.
 - an item after something gone (cancelled or dropped) → `el todo after N.M <refs|none>` or cancel it.
 - a phase whose every item ended → close it (`el phase close N "…"`) or add what is still missing
   (`el todo add N "…"`); the line names what the close needs first (RESULT, reflect:, align: —
@@ -306,7 +311,7 @@ screen the path, the owner line and a counted progress answered the owner's ques
 - text with `$` (sums): single quotes — inside double quotes the shell eats `$150` and el refuses
   the trace it leaves (a double space, an orphan `.72`) rather than record a hole.""",
 
-    "journal": """journal events — `el log <TYPE> "text"`
+    "journal": """journal events — `el log <TYPE> "text"` (a bare `el log` shows the newest entries)
 Types: PHASE (phase opened/closed, with outcome) · DECISION (chose X over Y, why) ·
 PROBLEM (problem → root cause → fix) · RESULT (measurement, number, verdict — in plain words).
 - An event is something that changes what the next reader should know. Actions (read a file, ran
@@ -467,7 +472,10 @@ Where it shows (F22, since 1.10.0): under the TODO line of a done item el writes
 and one proof line per kind (`- file: [receipt.pdf](evidence/receipt.pdf)` · `- ref: …` · `- run: …` ·
 `- owner`) — the tick, the words and the proofs are separate lines, a click away for the owner and outside
 the 100-char count; several kinds in one `done` when the proof is several things; a second `done` on a done
-item adds a proof (the words stay unless given) and writes no RESULT — the tick is not new; a file of the case in a new
+item adds a proof (the words stay unless given) and writes no RESULT — the tick is not new; a line added by mistake,
+before acceptance: `el todo reopen N.M "which line and why"`, then `done` with the right proofs — nothing accepted is
+lost, the reason stays in the journal; a folder is not a file proof — name the one file that shows it (an index of
+the outputs), or `run:` for the command that made them; a file of the case in a new
 version is a new claim: it asks for words and writes a RESULT — edited only (a summary, a typo)? give the result's own
 words again, a note about the edit would stand as the item's outcome. At `phase close` the block travels into the phase file, links
 re-based. On entry `evidence: 11 done · file 3 · owner 8 — el checked: file exists, a case file its version · run, ref, owner:
@@ -485,7 +493,10 @@ moves: `el todo done N.M file:<path> "what this version is"` records the new ver
 over, the old verdict stays in the journal) · kept a copy of the version done against before going on (`cp map.html
 map.v1.html`)? `el todo done N.M file:<the copy>` moves the proof there, at once, whether or not the file changed yet —
 the same bytes, so the doer, the acceptance and the result stay; words given with the move go to the journal, no other
-RESULT; a copy beside the file, of its type, el finds and names itself · `el todo reopen N.M "why"`. A proof
+RESULT; a copy beside the file, of its type, el finds and names itself · `el todo reopen N.M "why"`. Several items
+on one file are one door: `el todo done 2.1-2.4 file:<path> "what this version is"` — one command, one RESULT. A
+file that only grows (a log, a sheet) still asks it: el says when the file reads appended (the version done against
+as its beginning), as a hint — 8 hex prove no beginning, and an addition can take back what was proven (2026-11-30). A proof
 whose file is gone holds `accept` and `phase close` the same way: moved — `el relink old new` carries the version when the
 bytes are the same; kept as a copy — `done` on it; else `reopen`. el's own rewrites carry the version along —
 `el mv`, `el relink`, `el order --adopt` rewrite documents (in this case and the cases above it), and that is not a
@@ -645,7 +656,10 @@ Two ends without evidence stay: `cancel N.M "why"` (not needed) · `reopen N.M "
   el prints in that answer carries the same --case; the hand moves only by `el case use <name>` (and by case new,
   spawn, a plain write). A harness that gives el no session id keeps that rule: set EL_SESSION, or pass
   --case. A write through the hand, while another case here is open, says its case first: `[<case>] logged: …`;
-  a refused `case use` says where the hand stays. One agent works one case at a time. In a tree the entry names the other open cases by their top: a parent
+  a refused `case use` says where the hand stays. A subagent shares its parent's session — and so its hand: el
+  cannot tell them apart (Claude Code names a subagent to hook scripts only). `case new` or `spawn` that takes the
+  hand from another open case says so with the way back; a subagent that opens a case for its own work gives the
+  hand back (`el case use <the parent's>`) and names its case on each call (`el --case <its> …`). One agent works one case at a time. In a tree the entry names the other open cases by their top: a parent
   with `(+K open nested)` — its own Links list its children. A fresh session that lands on a case another live session
   holds is told so under the entry's first line, with `el case use` to take its own. Where el keeps a session's hand,
   its locks and walls: the temp folder, never the project (EL_HANDS_DIR · EL_LOCK_DIR move them).
@@ -1078,7 +1092,9 @@ one IMPORTANT line, and the report reflex — el let you down → `el feedback` 
 moment: `thread:`, Order, `hint:`.
 - `el onboarding` — where the block is, it is refreshed there; where it is nowhere, el picks the file the running agent
   reads (CLAUDE.md under Claude Code, else an instruction file that exists, else AGENTS.md) and adds the block at the end.
-  Your own text is never touched; a link (CLAUDE.md → AGENTS.md) is one file.
+  Your own text is never touched; a link (CLAUDE.md → AGENTS.md) is one file. It writes into a project only — the
+  folder that holds .cases/, else the root of the git repository you stand in; in a folder of projects it refuses
+  and writes nothing (2026-11-29: agents read the instruction file of every parent folder).
 - `el case new` in a project without the block writes it the same way — the first case teaches the agent's file the rhythm.
 - the block sits between marks with a fingerprint of its text: `<!-- elephant onboarding 1.25.0 · 3f2a9c1b7d20 … -->` …
   `<!-- /elephant onboarding -->`. After `git pull` brings a new el, the next `el` refreshes a stale copy itself
