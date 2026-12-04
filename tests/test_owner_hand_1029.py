@@ -186,7 +186,7 @@ class OwnerWaits(Base):
         self.ok("phase", "agree", "1", "the owner agreed")
         self.ok("phase", "plan", "2", "Later", "--goal", "later work")
         self.ok("todo", "add", "2", "a later step")
-        self.ok("todo", "done", "2.1", "owner", "done out of turn")  # the replay of 2026-10-30: 4.4 in a planned phase
+        self.ok("todo", "done", "2.1", "run:probe → ok", "done out of turn")  # the replay of 2026-10-30: 4.4 in a planned phase
         self.assertEqual(self.waits(), "- waits for the owner: 1 done item for a second hand — a fresh session or your word")
 
     def test_the_line_is_els_and_is_not_set_by_hand(self):
@@ -220,8 +220,8 @@ class OrderPrintsWhatWorks(Base):
         self.ok("phase", "agree", "1", "the owner agreed")
         for step in ("one", "two", "three"):
             self.ok("todo", "add", "1", step)
-        self.ok("todo", "done", "1.1", "owner", "one is done")
-        self.ok("todo", "done", "1.3", "owner", "three is done")
+        self.ok("todo", "done", "1.1", "run:probe → ok", "one is done")  # not owner alone: that word is the acceptance (2026-12-03)
+        self.ok("todo", "done", "1.3", "run:probe → ok", "three is done")
         out, _ = self.ok("order")
         self.assertNotIn("accept 1.1-1.3", out)
         self.assertIn("accept 1.1, 1.3", out)

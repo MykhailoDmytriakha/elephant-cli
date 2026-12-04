@@ -27,7 +27,10 @@ def attach(out, moment: str, **ctx) -> None:
     """Append the one hint for this moment as the last line of the command's output, if any applies."""
     if not enabled():
         return
-    text = pick(moment, **ctx)
+    try:
+        text = pick(moment, **ctx)
+    except Exception:  # noqa: BLE001 — a hint is advice: its failure never refuses the write it follows (Codex, round
+        return  # 11: an IPv6 URL in a slot raised inside the hint, and `todo expect` was rolled back)
     if text:
         out.say(f"hint: {text}")
 
@@ -49,24 +52,158 @@ def _todo_add(item: grammar.Item, **_) -> Optional[str]:
     return None
 
 
-def _todo_expect(item: grammar.Item, phase: grammar.Phase, **_) -> Optional[str]:
+def _todo_expect(item: grammar.Item, phase: grammar.Phase, case: Optional[Path] = None, **_) -> Optional[str]:
     """Items are cut by what they leave behind (the owner's word, 2026-09-16): a placeholder that names the same
     artifact another item promised, or already left, says the two are one item — steps go to its notes."""
-    mine = {(k, w.strip().lower()) for k, w in grammar.expected_kinds(item.expect) if k in ("file", "ref") and w.strip()}
+    said = {(k, _key(k, w, case=case)): w.strip() for k, w in grammar.expected_kinds(item.expect)
+            if k in ("file", "ref") and _names_artifact(k, w, case)}  # compared by key, shown in the item's own words
+    mine = set(said)
     if not mine:
         return None
     for other in phase.items:
         if other is item:
             continue
-        theirs = {(k, w.strip().lower()) for k, w in grammar.expected_kinds(other.expect) if w.strip()}
-        theirs |= {(k, _link_path(pr).lower()) for k, pr in other.evidence if k in ("file", "ref")}
+        theirs = {(k, _key(k, w, case=case)) for k, w in grammar.expected_kinds(other.expect)
+                  if k in ("file", "ref") and _names_artifact(k, w, case)}  # its placeholder names nothing either (r22)
+        theirs |= {(k, _key(k, _link_path(pr), quoted=False, case=case)) for k, pr in other.evidence if k in ("file", "ref")}
         shared = mine & theirs
         if shared:
-            k, w = sorted(shared)[0]
+            k, w = sorted(shared, key=repr)[0]  # keys of two types (words, the file system's tuple): ordered by repr
+            w = said[(k, w)]
             ref, oref = f"{item.ref}", f"{other.ref}"
             return (f"[{k}: {w}] is also the artifact of {oref} — one artifact, one item: is {ref} a step of {oref}? "
                     f"then el todo note {oref} \"…\" and el todo cancel {ref} \"step of {oref}\"; or name what {ref} leaves of its own — el help practice")
     return None
+
+
+# A slot names an artifact only when its words are a name: a path for a file (a `/` in it, or a file extension), one token
+# for a ref (a URL, a ticket number). A description in words (`[file: the photo of the parcel]`) names a kind, not a thing,
+# and a placeholder holds a place for a name not chosen yet — `[file: evidence/…]`, `<the photo>`, `shots/*.png`, a folder
+# `evidence/`, a path segment `...` — so two items promising one say nothing of being one (a report, 2026-12-03: two
+# receipts expected as `[file: evidence/…]`, done with a.pdf and b.pdf, were called «one artifact, one item»; Codex,
+# acceptance of 71.7: `a...b.pdf` and a URL ending in `/` are real names, a description is no name).
+# `…` or `<…>` standing alone or after a separator holds a place; written onto a word it is the name's (`report…`,
+# `release<preview>`; rounds 17, 34); `<id@host>` is a Message-ID (round 26)
+PLACEHOLDER_RE = re.compile(r"(?:^|[\s/_:#.-])…|(?:^|[\s/_:#-])<[^>@]*>")  # `report-….pdf` holds one (r35)  # `…` standing for a name — not inside one (`/…final`, r8–9)
+FILE_PLACEHOLDER_RE = re.compile(r"[*?]|(?:^|/)\.\.\.(?:/|$)")  # a glob (`*`, `?`), a `...` segment: in a URL they are
+# characters; a file that is there under such a name is asked first, so a real one still names itself (round 13)
+
+
+def _unquote(words: str) -> str:
+    """The words without one pair of backticks that wraps them whole — `` `a.md` `` is a.md, `REQ-100`` is not REQ-100
+    (Codex, acceptance of 71.7, round 12: a stray backtick was taken off and two refs read as one)."""
+    w = words.strip()
+    return w[1:-1].strip() if len(w) > 1 and w.startswith("`") and w.endswith("`") else w
+
+
+def _names_artifact(kind: str, words: str, case: Optional[Path] = None) -> bool:
+    w = _unquote(words)
+    if not w:
+        return False
+    if kind == "file" and case is not None:  # a file that is there names itself — `Makefile`, `.env`, `proof…final.pdf`
+        from . import commands  # (Codex, acceptance of 71.7, rounds 5–6): asked of el's own reader of a file proof first
+        if commands._evidence_file(case, w) is not None:
+            return True
+    if kind == "ref":
+        w = words.strip()  # a ref's backticks are its own (round 15)
+    uri = kind == "ref" and re.match(r"[A-Za-z][\w+.-]*:\S", w) is not None and not re.search(r"\s", w)
+    if kind == "ref" and not uri:  # a ref is its words, spaces too: two `[ref: RFC 3986 §3.1]` are one (round 16)
+        return not PLACEHOLDER_RE.search(w)
+    if kind == "ref":  # a URI (`https://…`, `custom:/…`): a placeholder stands for a segment of its path — its query is
+        # its own (Codex, rounds 10 and 18)
+        from urllib.parse import unquote, urlsplit  # (Codex, round 10: `/…?download=1` holds a place, `?label=a/…/b` not)
+        try:
+            u = urlsplit(w)
+            # each segment decoded on its own: `%2E%2E%2E` is a segment `...` (§2.3; round 22), `%2F` inside a segment
+            # makes no new one (§2.2; round 23)
+            u_path_raw = u.netloc + u.path  # `<…>` holds a place in the host too (`https://<host>/…`; round 37)
+            path = "/".join(unquote(seg).replace("/", "%2F") for seg in u.path.split("/"))
+            local = _local_file_uri_path(w)
+            if local is not None and os.path.exists(local):
+                return True  # a file that is there, here, names itself (rounds 21, 27–29)
+        except ValueError:  # `http://[::1]/x`, a fullwidth slash: not a URL urllib reads — its query and fragment cut off
+            path = u_path_raw = re.split(r"[?#]", w, 1)[0]  # by hand, the rest read as its path (rounds 11–12)
+        host = re.sub(r":\d*$", "", re.split(r"[?#]", w, 1)[0].split("://", 1)[-1].split("/", 1)[0].rsplit("@", 1)[-1])
+        if (host in ("…", "...") or re.search(r"<[^>@]*>", host)  # read by hand, port off — urllib refuses some;
+                or re.search(r"(?:^|[_:#.-])…", host)):  # `<host>`, `…`/`...` (`...:8443`), `…` after a separator (37–39)
+            return False
+        segs = path.split("/")  # in a URI's path a whole `…`/`...` segment, or `…` after a separator inside one
+        return (not re.search(r"\s", w) and not re.search(r"<[^>@]*>", u_path_raw)  # (`report-….pdf`; round 36) holds a
+                and not any(seg in ("…", "...") or re.search(r"[_:#.-]…", seg) for seg in segs))  # place; `/…final` is a name
+    if PLACEHOLDER_RE.search(w):
+        return False
+    if FILE_PLACEHOLDER_RE.search(w):
+        return False
+    return not w.endswith("/") and ("/" in w or bool(re.search(r".\.[^\s./]+$", w)))  # a path, or any extension
+
+
+UNRESERVED = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")  # RFC 3986 §2.3
+
+
+def _inode(path: str) -> Optional[tuple]:
+    """The file system's own name for a file — device and inode — so that two spellings of one file (`Report.pdf` and
+    `REPORT.PDF` where case is ignored, a hard link) compare as one (Codex, round 26); None when nothing is there. A
+    tuple, so no words of a ref can spell it (round 27: a ref typed as `inode:16777:42` matched it)."""
+    try:
+        st = os.stat(path)
+        return ("inode", st.st_dev, st.st_ino) if os.path.isfile(path) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _local_file_uri_path(words: str) -> Optional[str]:
+    """The local path a `file:` URI names — absolute, of this machine (no host or `localhost`), every escape valid and
+    UTF-8 — else None (Codex, rounds 27–29: another host, `%FF`, `file:report.pdf`, `%GG` each named a file here)."""
+    from urllib.parse import unquote, urlsplit
+    try:
+        u = urlsplit(words.strip())
+        if u.scheme.lower() != "file" or u.netloc.lower() not in ("", "localhost") or not u.path.startswith("/"):
+            return None
+        w0 = words.strip()  # the whole URI, its query and fragment too (round 31: `?bad value`)
+        if (re.search(r"%(?![0-9A-Fa-f]{2})", w0) or re.search(r"[^A-Za-z0-9\-._~!$&'()*+,;=:@/%?#]", w0)
+                or w0.count("#") > 1):  # a fragment carries no second `#` (§3.5; round 32)
+            return None  # a bad escape, a space or another character a URI does not carry (RFC 3986 §3; rounds 30–31)
+        return unquote(u.path, errors="strict")
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _key(kind: str, words: str, quoted: bool = True, case: Optional[Path] = None):
+    """How two slots are compared: a file path without case (the file systems el runs on mostly ignore it), a ref as
+    written — a URL's path is case-sensitive (Codex, acceptance of 71.7)."""
+    if kind == "file" and case is not None:  # a file that is there is named by the file system
+        from . import commands
+        f = commands._evidence_file(case, _unquote(words) if quoted else words.strip())
+        node = _inode(str(f)) if f is not None else None
+        if node:
+            return node
+    if kind == "ref" and re.match(r"(?i)file:", words.strip()):  # a `file:` URI of a file that is there HERE, likewise
+        local = _local_file_uri_path(words)
+        node = _inode(local) if local is not None else None
+        if node:
+            return node
+    if kind == "ref":  # as written — backticks too, a ref's words are its value (round 15) — but a URI's scheme and
+        w = words.strip()  # host, which carry no case: `MAILTO:` is `mailto:` (Codex, rounds 13–15; RFC 3986 §3.1, §6.2.2)
+        m = re.match(r"([A-Za-z][\w+.-]*:)(//[^/?#]*)?(.*)$", w, re.S)
+        if re.fullmatch(r"[0-9A-Fa-f]{7,64}", w):  # a commit or content hash carries no case — `abffdfb` too (r25, r33)
+            return w.lower()
+        if m and not re.search(r"\s", w):  # any scheme carries no case (RFC 3986 §3.1; Codex, round 19: `CUSTOM:`), nor
+            rest = re.sub(r"%[0-9A-Fa-f]{2}", lambda h: (chr(int(h.group(0)[1:], 16)) if chr(int(h.group(0)[1:], 16)) in
+                          UNRESERVED else h.group(0).upper()), m.group(3))  # an unreserved one is itself (§6.2.2.2), hex
+            scheme = m.group(1).lower()  # digits (§2.1; round 20: `%2f` is `%2F`)
+            if scheme == "mailto:":  # each address's domain carries no case, its local part does (RFC 5321 §2.4) —
+                addrs, q, query = rest.partition("?")  # in the addresses only, not the query (RFC 6068 §2; round 39)
+                rest = ",".join((lambda a: (a.rpartition("@")[0] + "@" + a.rpartition("@")[2].lower()) if "@" in a else a)(a)
+                                for a in addrs.split(",")) + q + query
+            auth = m.group(2) or ""
+            if auth:  # the host carries no case, the user before `@` does (§3.2.1–3.2.2; `ssh://ALICE@…`, round 38)
+                user, at, hostport = auth[2:].rpartition("@")
+                auth = "//" + user + at + hostport.lower()
+            return scheme + auth + rest
+        return w
+    # a promise's words may wrap a path in backticks; a proof's path is the file's own name — `report.pdf` with its
+    # backticks is another file (Codex, round 17)
+    return (_unquote(words) if quoted else words.strip()).removeprefix("./").lower()
 
 
 def _link_path(proof: str) -> str:

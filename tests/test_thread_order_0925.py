@@ -51,7 +51,7 @@ class OneVector(Base):
         os.environ["EL_TWO_HANDS"] = "1"
         run("readme", "add", "context", "rule: two hands — the owner agrees each phase's scope, a fresh session accepts each done item")
         run("phase", "agree", "1", "one item")
-        run("todo", "done", "1.1", "owner", "built")
+        run("todo", "done", "1.1", "run:build → ok", "built")  # owner alone would be accepted by that word (2026-12-03)
         thread = self.thread()
         self.assertEqual(thread.count("el todo brief 1.1"), 1, thread)
         self.assertNotIn("first: Order «phase 1", thread)

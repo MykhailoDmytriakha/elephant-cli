@@ -1272,13 +1272,22 @@ def _run(argv=None) -> int:
             call = ({k: getattr(parsed, k, None) for k in ("cmd", "action", "ref")} if parsed is not None
                     else {"parsed": "no"})  # a call el could not read: said as such, never guessed (round 3)
             if call.get("cmd") == "todo" and call.get("action") == "add":  # what the add read — the add's own reader
-                call["target"] = commands.add_target(str(call.get("ref") or ""))
+                call["target"] = ("later" if str(call.get("ref") or "").strip().lower() in commands.LATER_WORDS
+                                  else commands.add_target(str(call.get("ref") or "")))
             if call.get("cmd") == "phase" and call.get("action") in ("open", "plan"):  # the phase it meant to make: a later
                 call["target"] = str(getattr(parsed, "n", ""))  # «phase N does not exist» names this refusal (2026-11-30)
             if parsed is not None and (getattr(parsed, "case", None) or getattr(parsed, "case_after", None)):
                 call["case_named"] = "yes"  # it named a case, found or not: never counted as another case's (Codex, r5)
+            wall_case = _wall_case(parsed, locals().get("case"))
+            if call.get("target") and call.get("cmd") == "todo" and call.get("action") == "add" and wall_case is not None:
+                # the number this add would have taken, read after the rollback — the files are as they were before it: the
+                # first add that takes it says the numbers moved (a wall report, 2026-12-02: one of five adds refused, the
+                # four after it took 2.1–2.4, not 2.2–2.5, and the agent ticked 2.2 with another item's result)
+                took = commands.add_would_take(wall_case, call["target"])
+                if took:
+                    call["took"], call["said"] = took, " ".join(str(t) for t in (getattr(parsed, "text", None) or []))[:200]
             seen = store.record_wall(called, e.code, "\n".join(_refusal_lines(e, [])),  # the refusal itself, first line first
-                                     case=_wall_case(parsed, locals().get("case")), call=call)
+                                     case=wall_case, call=call)
             # a consequence of a refusal el already named is no circling: the batch went out before the first answer was read
             # (a wall report, 2026-11-29: four adds after one refused open each asked «the same wall 2/3/4 times»)
             if seen.again >= 2 and not getattr(e, "consequence", False):  # el sees it circling (the polygon, 2026-10-07)

@@ -724,7 +724,8 @@ Two ends without evidence stay: `cancel N.M "why"` (not needed) · `reopen N.M "
 - an item is no longer needed           → `el todo cancel N.M "why"` (not done, not drop)
 - a file moves or gets renamed          → `el mv old new` — links in README/TODO/JOURNAL and
                                           the documents are rewritten, a name that spells the file
-                                          too; Order names broken links
+                                          too, and a promise of it — `[file: old]`; Order names
+                                          broken links
 - cause unknown or work too big         → `el spawn` — a nested case
 - el itself misbehaves                → `el feedback "title" --actual … --expected … --onboarding …`""",
 
@@ -1010,6 +1011,9 @@ records the verdict.
   refuses without them and names them. Could not run one here — `--run "<command> → not run: why"`, counted as not
   re-run (`re-ran 0 of 1 (1 not run)`), said, not hidden. A result that differs is a return, not an acceptance.
   el runs nothing itself — it asks and records what was said. The owner's word needs no re-run.
+- a done proven by the owner's word alone (`el todo done N.M owner "his words"`) is accepted by that word in the same
+  write — only he could confirm it, and he did; a file or a run beside it waits for a second hand as any proof does
+  (a wall report, 2026-11-30: the close asked `accept --by owner` with the same words again).
   el compares word for word only a pair it knows: no more re-runs than proofs, laid in order, and one command →
   one outcome on both sides. A proof holding several runs in one line («tests → 12 OK; lint → clean») takes one
   --run per command it holds; then el says «not compared» and shows both records — your eyes decide. accept prints

@@ -214,8 +214,8 @@ def phase_summary(path: Path) -> Optional[str]:
     """A phase file describes itself by `result:` when closed, `goal:` while it runs (F12)."""
     try:
         parsed = grammar.parse_phase_file(path.read_text(encoding="utf-8"))
-    except OSError:
-        return None
+    except (OSError, UnicodeDecodeError):  # a file that is no UTF-8 text describes nothing (Codex, round 20: a byte FF
+        return None  # in a note under phases/ crashed every write that redraws Links)
     if parsed.errors:
         return None
     return parsed.result or parsed.goal or None
