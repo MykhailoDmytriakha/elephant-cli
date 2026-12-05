@@ -32,7 +32,8 @@ FILES = ("README.md", "TODO.md", "JOURNAL.md")
 PEOPLE_DIR = "people"
 # L2 naming policy: a case dir is `YYYY-MM-DD-<slug>`. Detection is case-INsensitive and imposes no
 # word count: the invariant is the date prefix plus a non-empty portable slug (letters, digits,
-# hyphens). `case new` normalizes NEW names to lowercase; existing dirs are never renamed.
+# hyphens). `case new` normalizes NEW names to lowercase; an existing dir is renamed only by `case rename`, on the
+# owner's direct word to that rename (2026-12-04) — never respelled by el on its own.
 DATE_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-")
 CASE_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$")
 
@@ -688,6 +689,43 @@ def hold(root: Path, case: Path) -> Optional[OSError]:
     return None
 
 
+def follow_rename(root: Path, old_rel: str, new_rel: str) -> Tuple[int, List[Tuple[Path, str]], str]:
+    """Every session's bookmark in this space that held the renamed case, or a case inside it, holds it under the new name —
+    the same case (a report, 2026-12-04): the hand and the mark of a write are paths, and a path to the old folder would
+    leave the next bare command of each such session to a guess. Returns how many hands followed, this session's included,
+    and the files el could not rewrite — said by the rename, never left silent (Codex, acceptance of 72.1)."""
+    base = _hands_base()
+    if base is None or not base.exists():
+        return 0, [], ""
+    key = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:12]
+    try:
+        files = [f for f in sorted(base.iterdir()) if f.is_file() and f.name.endswith((f"-{key}", f"-{key}.wrote"))]
+    except OSError as e:  # a folder el may not list: said by the rename, never «no session held it» (Codex, 72.1, r16)
+        return 0, [], f"{base}: {e.strerror or e}"
+    held, stuck = 0, []
+    for f in files:
+        try:
+            text = f.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):  # a hand el may not read may hold this case: said, never skipped (r17)
+            if not f.name.endswith(".wrote"):
+                stuck.append((f, ""))
+            continue
+        first, sep, rest = text.partition("\n")
+        was = first.strip()
+        if was != old_rel and not was.startswith(old_rel + "/"):
+            continue
+        now = new_rel + was[len(old_rel):]  # the case it held, under the new name — a nested one too
+        try:
+            remember(f)
+            f.write_text(now + sep + rest, encoding="utf-8")
+        except OSError:
+            if not f.name.endswith(".wrote"):
+                stuck.append((f, now))
+            continue
+        held += not f.name.endswith(".wrote")
+    return held, stuck, ""
+
+
 def bare_reaches(root: Path, case: Path) -> bool:
     """Does this session's next bare command act on `case`? Read without moving anything: EL_CASE, else the hand it holds,
     else where a write was last aimed (after a create, the case just made). An EL_CASE that no longer picks one case is
@@ -1023,6 +1061,8 @@ class _Link(NamedTuple):
 _TIMES: dict = {}  # the (atime, mtime) of each remembered file, put back with its bytes
 _MODES: dict = {}  # its permission bits, put back with them
 _MADE: List[Path] = []  # folders this command created — a refusal takes them away again, deepest first
+_INODES: dict = {}  # (device, inode) → the first name a file was kept under — a hard link's other names share its bytes
+_MOVED: List[Tuple[Path, Path, Path, Path]] = []  # folders this command renamed: (from, to) as given and as real paths
 STUCK: List[Path] = []  # files a rollback could not put back — the refusal names them instead of «nothing was written»
 
 
@@ -1032,6 +1072,8 @@ def begin():
     _TIMES.clear()
     _MODES.clear()
     _MADE.clear()
+    _MOVED.clear()
+    _INODES.clear()
     STUCK.clear()
     READ_ONLY = ""  # a denied write is said by the command that met it
     READ_ONLY_FILES.clear()
@@ -1045,6 +1087,28 @@ def commit():
     _TIMES.clear()
     _MODES.clear()
     _MADE.clear()
+    _MOVED.clear()
+    _INODES.clear()
+
+
+def move_dir(src: Path, dst: Path):
+    """Rename a folder in its place — a case renamed (a report, 2026-12-04). A refusal moves it back first, then puts back
+    every file it remembered: a file remembered inside the folder after the move is put back at its old place."""
+    real = Path(os.path.realpath(src))
+    os.rename(src, dst)
+    if _UNDO is not None:
+        _MOVED.append((Path(src), Path(dst), real, Path(os.path.realpath(dst))))
+
+
+def _moved_back(path: Path, moved) -> Path:
+    """Where a path remembered during the command lies once the folders it renamed are back in their places."""
+    for src, dst, src_real, dst_real in reversed(moved):
+        for frm, to in ((dst, src), (dst_real, src_real)):
+            try:
+                return to / path.relative_to(frm)
+            except ValueError:
+                continue
+    return path
 
 
 def make_dirs(path: Path):
@@ -1085,7 +1149,13 @@ def remember(path: Path):
             _UNDO[path] = _Link(os.readlink(path))
         path = path.resolve()
     if path not in _UNDO:
-        _UNDO[path] = path.read_bytes() if path.exists() else None
+        st0 = path.stat() if path.exists() else None
+        twin = _INODES.get((st0.st_dev, st0.st_ino)) if st0 is not None else None
+        # another name of a file already kept (a hard link): its first bytes are this name's too — kept after the first
+        # write, they were the command's (Codex, acceptance of 72.1, r14)
+        _UNDO[path] = _UNDO[twin] if twin is not None else (path.read_bytes() if st0 is not None else None)
+        if st0 is not None and twin is None:
+            _INODES[(st0.st_dev, st0.st_ino)] = path
         if path.exists():  # the time too: a journal's mtime says where a write was last aimed (the second hand, round 23)
             st = path.stat()
             _TIMES[path] = (st.st_atime_ns, st.st_mtime_ns)
@@ -1103,6 +1173,22 @@ def rollback() -> List[Path]:
     times_kept, modes_kept = dict(_TIMES), dict(_MODES)
     _TIMES.clear()
     _MODES.clear()
+    moved = list(_MOVED)
+    _MOVED.clear()
+    _INODES.clear()
+    for src, dst, _, _ in reversed(moved):  # the renamed folders first: what was remembered in them goes back to its place
+        try:
+            os.rename(dst, src)
+        except OSError:
+            STUCK.append(dst)
+    if moved:  # a file remembered before the move and again inside the moved folder is one file: its first bytes stand
+        def back(kept: dict) -> dict:
+            out: dict = {}
+            for p, v in kept.items():
+                out.setdefault(_moved_back(Path(p), moved), v)
+            return out
+        saved, times_kept, modes_kept = back(saved), back(times_kept), back(modes_kept)
+        made = [_moved_back(Path(d), moved) for d in made]
     restored = []
     for path, data in saved.items():
         try:
@@ -1154,6 +1240,14 @@ def _keep_mode(real: Path, tmp: str):
 
 
 def _put_back(path: Path, data: bytes):
+    try:  # a file with another name (a hard link) shares its bytes: put back in place, so every name reads them again — a
+        if path.stat().st_nlink > 1:  # new file under this name left the other holding the command's write (Codex, 72.1, r13)
+            with open(path, "r+b") as fh:
+                fh.write(data)
+                fh.truncate()
+            return
+    except OSError:
+        pass
     tmp = None
     try:
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")

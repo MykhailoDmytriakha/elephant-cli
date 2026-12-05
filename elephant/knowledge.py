@@ -649,6 +649,20 @@ Two ends without evidence stay: `cancel N.M "why"` (not needed) · `reopen N.M "
   cases from before el (README never stamped, outside the grammar) as one count line — `--all` names
   every closed and legacy one, `el --case <name> migrate` reads a legacy case; current marked *;
   `el case use <name>` — switch the hand.
+- The case outgrew its name (a second person, a wider goal) → ask the owner. `el case rename "<new name>"` without his word
+  writes nothing and prints the question — it names the old name and the new one; put it to him and quote his ANSWER:
+  `el case rename "<new name>" --by owner "да, переименуй"`. Only his direct yes to THIS rename counts — a general word
+  («do everything», a standing goal, an approve of other work) is not one (the owner's word, 2026-12-04). el cannot hear
+  him and does not read meaning; it holds a closed form: the answer begins with a plain yes (yes · да · ага · согласен …),
+  speaks of the rename (rename · переименуй, or the new name) and holds no question and no «no» — a yes with a question
+  or a «but not …» after it is quoted alone. A yes taken back further on, or a yes to another name,
+  passes as forged words would — the answer stands quoted beside the rename in the journal, where the owner reads it.
+  The folder keeps its date of birth and takes the new words (transliterated); README, TODO and JOURNAL take the new
+  title; every link into the case follows — the one part of its path that names the folder changes, in every case of the
+  space and in `.someday/` — and so does every session's hand. What el leaves as it is, it names, each on its line: files
+  outside the cases (CLAUDE.md, a recipe), a person's card, a case from before el, a symbolic link that no longer opens
+  after the move (measured before and after), a link in a form el's reader does not rewrite yet (L15, L23). A closed
+  case is opened first; the project case of root mode changes its title only. A file, not the case: `el mv old new`.
 - The hand is the session's: the case it last wrote to or took (case new · spawn · case use), else the case a write
   was last aimed at — where the last agent stopped, even if its last word was `readme touch` — which it then holds;
   another agent writing in the same tree does not move it. `--case <name>` (or EL_CASE) names a case for one command —
@@ -727,6 +741,9 @@ Two ends without evidence stay: `cancel N.M "why"` (not needed) · `reopen N.M "
                                           too, and a promise of it — `[file: old]`; Order names
                                           broken links
 - cause unknown or work too big         → `el spawn` — a nested case
+- the case outgrew its name             → ask the owner the question `el case rename "…"` prints; his yes:
+                                          `el case rename "…" --by owner "да, переименуй"` — the folder, the
+                                          titles, the links and the hands follow (el help cases)
 - el itself misbehaves                → `el feedback "title" --actual … --expected … --onboarding …`""",
 
     "stamp": """stamp — the write-door fingerprint
@@ -1244,6 +1261,7 @@ ALIASES = {
     "detour": "phases", "detours": "phases", "pause": "phases", "paused": "phases",
     "case": "cases", "spawn": "cases", "nested": "cases", "list": "cases",
     "init": "cases", "new": "cases", "create": "cases", "root": "cases",  # the first word an agent types (feedback 2026-10-08)
+    "rename": "cases",
     "file": "files", "folder": "files", "folders": "files", "summary": "files",
     "limit": "limits", "numbers": "limits", "error": "errors", "exit": "errors", "codes": "errors",
     "item": "todo", "items": "todo", "pocket": "todo", "pockets": "todo", "note": "todo", "notes": "todo",

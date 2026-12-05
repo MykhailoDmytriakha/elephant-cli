@@ -9087,6 +9087,779 @@ def case_reopen(root: Path, case: Path, why: str) -> Outcome:
     return out
 
 
+# ---- rename: the name follows the work, on the owner's word ------------------------------------------------------------
+# A report of 2026-12-04: a case opened about one person's pension widened to a couple's whole retirement; its name said the
+# narrow thing at the first line of every entry, and no door renamed it — the way round was `mv` by hand and a README
+# rewritten past el. The owner's word the same day: a case is renamed only on his direct word to THIS rename — «yes, rename
+# it», never a general one. el cannot hear the owner, and does not judge words: it names the rename as a question the
+# owner answers, takes the answer as said (`--by owner "…"`), and the journal keeps the rename and the words side by side,
+# where the owner reads them. The folder keeps its date of birth; links into it follow it — in every case of the space and
+# in `.someday/` — and so does every session's hand; a file el does not write (CLAUDE.md, a recipe, a person's card) is named.
+RENAME_GENERAL = "a general word is not one — «do everything», a standing goal, an approve of other work"
+RENAME_PLACEHOLDER_RE = re.compile(r"^(?:…|\.\.\.|<[^<>]*>)$")
+# The owner's word to a rename (his rule, 2026-12-04: «a direct confirmation — something like „yes, rename“ — never a general
+# word»). el cannot hear him and does not read meaning; it holds a closed form, as the kinds of a proof are closed. The
+# question is el's — it names the old name and the new one; `--by owner` carries his ANSWER to it, and the answer
+#   · begins with a plain yes (RENAME_YES), and
+#   · speaks of the rename — the verb (rename · переименуй …) or the new name itself.
+# «да, переименуй» is the owner's own example. A general word does not begin with a yes or does not speak of a rename
+# («do everything», «yes, do everything», «you may rename any case»); a no, a doubt, a question do not begin with a yes.
+# Ten rounds of Codex's acceptance (2026-12-04) found a new phrasing past every reading of a question and its answer inside
+# the words — names with `?` and dots, quotes, «？», a no after a question — so the words are no longer parsed for one: the
+# question is el's own, said in its refusal. The bound, said in the journal: a yes taken back further on, or a yes to
+# another name, passes as forged words would — the answer stands quoted beside the rename, where the owner reads it. The
+# list grows from live cases, never from a guess.
+RENAME_YES = ("yes", "yeah", "yep", "да", "ага", "угу", "конечно", "согласен", "согласна")
+RENAME_NO_RE = re.compile(r"(?<![\w'])(?:no|not|nope|never|cannot|dont|нет|не|ни|никак|нельзя)(?![\w'])|\w+n't(?!\w)", re.I)
+RENAME_VERB_RE = re.compile(r"re[-–—]?nam|переимен", re.I)  # `re–name` with a dash too (Codex, r34)  # `re-name`, any hyphen read as `-` first (Codex, r11, r14, r15)
+
+
+_PLAIN = str.maketrans({"’": "'", "ʼ": "'", "‘": "'", "‐": "-", "‑": "-", "‒": "-", "－": "-", "−": "-", "﹣": "-",
+                        "／": "/", "⁄": "/", "∕": "/",  # a slash of any keyboard (`Yes／no` — Codex, r16)
+                        "\u00ad": None, "\u200b": None, "\u200c": None, "\u200d": None, "\u2060": None, "\ufeff": None})
+# invisible marks (a soft hyphen in `re\u00adname` — r16) are not letters of a word
+
+
+def _plain_quotes(text: str) -> str:
+    """Apostrophes, hyphens and slashes read alike, whatever the keyboard typed (`What’s`, `re‑name`, `re－name`, `Yes／no`
+    — Codex, r5, r14–r16); every invisible format mark goes — a soft hyphen, a direction mark, a zero-width space (Unicode
+    category Cf; r16, r18), by its class, not by a list; the dashes that separate clauses (— –) stay what they are."""
+    text = unicodedata.normalize("NFC", text)  # one spelling of a letter: `é` composed or not (Codex, r20)
+    return "".join(ch for ch in text.translate(_PLAIN) if unicodedata.category(ch) != "Cf")
+
+
+def _is_question_mark(ch: str) -> bool:
+    """Any question mark Unicode knows — `?`, `？`, `﹖`, `¿`, `؟` … (Codex, r18) — by its name, not by a list."""
+    return "QUESTION MARK" in unicodedata.name(ch, "")
+
+
+def _masked_names(words: str, names: Sequence[str], start: int = 0) -> str:
+    """The words as plain text with the names masked in place, same length — what is left is the answer's own words: a
+    `?`, a dot, a «No» inside a name (`No More Delays`, `Where next?`) are the name's (Codex, r4–r9, r30). `names` is
+    (new title, new folder, old title, old folder): the new name is the answer's subject and is masked wherever it stands
+    after the answer's first word (`Yes?` renamed «Yes?» is a question, not a yes and a name at once — r34), its slug too
+    (`no-more-delays`); a name that is nothing but a «no» is never masked — it would hide a real one (r34; «Yes, rename
+    it» answers such a rename). The old name enters an answer only from el's question, quoted — masked there only (r9, r32)."""
+    plain = _plain_quotes(words)
+    head, masked = plain[:start], plain[start:]
+    hide = lambda m: "x" * len(m.group(0))
+    named = [_plain_quotes(x) for x in names if x]
+    anywhere = {n for n in named[:2] if not _only_a_no(n)}
+    anywhere |= {_slug(n) for n in list(anywhere) if _slug(n)}
+    quoted = set(named[2:]) - set(named[:2])
+    for n in sorted(quoted, key=len, reverse=True):
+        masked = re.sub(rf"([\"«“'‘]){re.escape(n)}([\"»”'’])", hide, masked, flags=re.I)
+    for n in sorted(anywhere, key=len, reverse=True):  # as a whole word: a name «O» is not the `o` of «no» (Codex, r35)
+        masked = re.sub(rf"(?<![^\W_]){re.escape(n)}(?![^\W_])", hide, masked, flags=re.I)
+    return head + masked
+
+
+def _only_a_no(name: str) -> bool:
+    """Is the name nothing but negation words (`No`, `Нет`)?"""
+    ws = re.findall(r"[^\W_]+", name)
+    return bool(ws) and all(RENAME_NO_RE.fullmatch(w) for w in ws)
+
+
+def _rename_yes_word(words: str, names: Sequence[str] = ()) -> Optional[re.Match]:
+    """The answer's first word when it is a plain yes standing on its own — not `Yes/no`, `Yes?`, `yes or …` (Codex, r11–r20);
+    what follows it is read with the names masked."""
+    plain = _plain_quotes(words)
+    # the word ends at anything but a letter, a `/` or a question mark — `Yes… rename it`, `Yes． Rename it` (r12, r13)
+    m = re.match(r"[\W_]*([^\W_]+)(?=[^\w/]|$)", plain)
+    if not m or m.group(1).casefold() not in RENAME_YES:
+        return None
+    after = plain[m.end():m.end() + 2]  # a dash of any kind (Unicode Pd) joining more letters makes another word —
+    if len(after) == 2 and unicodedata.category(after[0]) == "Pd" and after[1].isalpha():  # `Yes-ish`, `Yes–ish`,
+        return None                                                                         # `Yes―ish` (r37, r38, r40)
+    rest = _masked_names(words, names, m.end())[m.end():]  # «yes or …», «Yes / …», «Yes ?» are no yes — read past the
+    # spaces, quotes and brackets that close the yes, by their Unicode class (Z, Pi, Pf, Pe, and the plain " '):
+    # «“Yes” / “maybe”», «„Да“ / „может быть“» (Codex, r39, r40)
+    k = 0
+    while k < len(rest) and (rest[k] in "\"'" or unicodedata.category(rest[k])[0] == "Z" or rest[k].isspace()
+                             or unicodedata.category(rest[k]) in ("Pi", "Pf", "Pe")):
+        k += 1
+    lead = rest[k:]
+    if (re.match(r"[\W_]*(?:or|или|либо)\b", rest, re.I) or lead.startswith("/")
+            or (lead[:1] and _is_question_mark(lead[0]))):
+        return None
+    return m
+
+
+def _rename_says_yes(words: str, names: Sequence[str] = ()) -> bool:
+    """Does the owner's answer begin with a plain yes — and hold no question and no «no» anywhere outside the names? Where
+    a question or a «no» stands in a sentence cannot be read without reading meaning (Codex, rounds 12–15 and 28–29:
+    «Yes, or no?», «„Да“ или „нет“?», «Yes and… no»), so their presence refuses: a yes with a question or a «but not …»
+    is quoted alone — a false refusal costs one call, a question or a no taken for a yes moves the case without his word."""
+    m = _rename_yes_word(words, names)
+    if m is None:
+        return False
+    masked = _masked_names(words, names, m.end())
+    return not any(_is_question_mark(ch) for ch in masked) and not RENAME_NO_RE.search(masked)
+
+
+def _names_the_rename(words: str, title: str, folder: str = "") -> bool:
+    """Does the answer speak of the rename after its yes — the verb, or the new name as whole words (as el spells it into
+    the folder, or as written where it spells none: `新案内` — r9)? The yes itself is not the name (`Yes` for a case
+    renamed «Yes» — r11), and a name inside a longer word is not the name (`cafeteria` for «Cafe» — r11)."""
+    m = _rename_yes_word(words)
+    rest = _plain_quotes(words)[m.end():] if m else words
+    if RENAME_VERB_RE.search(rest):
+        return True
+    named = _slug(title)
+    if named and f"-{named}-" in f"-{_slug(rest)}-":
+        return True
+    if folder and f"-{folder.lower()}-" in f"-{_slug(rest)}-":  # the new folder as el's question prints it — its date is the
+        return True  # case's own, not the title's (`2025-01-01 Bakery` → `2026-12-04-bakery`; Codex, r33)
+    fold = lambda t: " ".join(unicodedata.normalize("NFC", _plain_quotes(t)).casefold().split())
+    return bool(fold(title)) and re.search(rf"(?<!\w){re.escape(fold(title))}(?!\w)", fold(rest)) is not None
+
+
+def _rename_folder(case: Path, name: str) -> str:
+    """The folder of the renamed case: its own date of birth, the new words transliterated (L2) — a date the words begin
+    with belongs to the name, the folder keeps the date the case was born with. Letters only in another case than the
+    folder has (a legacy `2026-01-01-Shop` → «shop»): the folder stays — existing folders are not respelled (L2)."""
+    m = re.match(r"^(\d{4}-\d{2}-\d{2})[\s_:–—-]+(?=\S)", name.strip())
+    words = name.strip()[m.end():] if m else name
+    folder = f"{case.name[:10]}-{_slug(words)}"
+    if not store.CASE_NAME_RE.match(folder):
+        raise StoreError(f"`{name.strip()}` leaves no folder name: nothing in it became letters or digits (L2) — nothing "
+                         f"was written", 2, recovery='name it in words: el case rename "contract with the builder" --by owner "…"')
+    return case.name if folder.lower() == case.name.lower() else folder
+
+
+def _retitled(text: str, line: str) -> str:
+    """The file with `line` as its first line, `# <title>` (F0) — the rest as it is."""
+    _, sep, rest = text.partition("\n")
+    return line + (sep + rest if sep else "\n")
+
+
+def _folder_parts(path: str, base: Path, folder: Path) -> List[int]:
+    """The parts of a link's path, as written from `base`, that name `folder` — each one whose own folder is the folder's
+    real parent and whose name is the folder's in a spelling the file system reads as it (`…-SHOP`, `/var` for
+    `/private/var`): asked of the file system before the move, the parts before it read as the system reads them, never
+    normalized by hand (Codex, acceptance of 72.1, r7: `alias/../source.md` normalized by hand named another file). Every
+    such part, not the first only (`<old>/../<old>/README.md` — r8). Empty: no part does."""
+    real = Path(os.path.realpath(folder))
+    fold = lambda n: unicodedata.normalize("NFC", n).casefold()
+    parts = path.split("/")
+    start = Path("/") if path.startswith("/") else base
+    found = []
+    for i, part in enumerate(parts):
+        if not part or part in (".", "..") or fold(part) != fold(real.name):
+            continue
+        before = start.joinpath(*parts[:i]) if i else start
+        try:  # the folder's parent asked of the file system too: `.CASES` on one that reads letters' case as one (r9)
+            if os.path.samefile(before, real.parent) and os.path.samefile(before / part, real):
+                found.append(i)
+        except (OSError, ValueError):
+            continue
+    return found
+
+
+def _rebase_case_links(text: str, base: Path, old: Path, new: Path, names: Dict[str, str]) -> Tuple[str, int]:
+    """Links in `text` (a file lying in `base`, before the move) that lead into the renamed case `old` take its new name in
+    the one part of their path that names the folder — everything else stays as written: the folder keeps its place, so
+    the same path with the new name leads to the same file from wherever the link lies, inside the case or out (Codex,
+    acceptance of 72.1, r7: a path rebuilt from its normalized target led to another file through a link folder). A link
+    whose name spelled the case — `[<folder>](<folder>/README.md)` as el draws a case, a nested case's `parent:` line,
+    `[<path in .cases>](…)` in `.someday/` — takes the new spelling (`names`); a name in other words is the writer's and
+    stays. Returns (text, links rewritten). URLs, anchors and links in code are left alone, as `mv` leaves them."""
+    real = os.path.realpath(old)
+    count = 0
+
+    def fix(m):
+        nonlocal count
+        name = m.group(1)
+        named = name
+        if name is not None and "](" in name:  # a link inside the name — an image in a link, `[![alt](img)](page)` — follows
+            named, _ = _rebase_case_links(name, base, old, new, names)  # by the same rule, whatever the outer target is: a
+            # URL or an anchor too (Codex, 72.1, r22, r23)
+        t = order.link_parts(m.group(3), base)
+        if t is None:
+            if named == name:
+                return m.group(0)
+            count += 1
+            return f"[{named}{m.group(2)}{m.group(3)}{m.group(4)}"
+        ks = _folder_parts(t.path, base, old)
+        path = t.path
+        if ks:
+            parts = path.split("/")
+            for k in ks:
+                parts[k] = new.name
+            path = "/".join(parts)
+        if named is not None and (ks or _leads_into(base / t.path, real)):
+            named = names.get(named) or next((v + named[len(q):] for q, v in names.items() if named.startswith(q + "/")),
+                                             named)
+        if path == t.path and named == name:
+            return m.group(0)
+        count += 1
+        return f"{'' if name is None else '[' + named}{m.group(2)}{t.with_path(path)}{m.group(4)}"
+
+    text = "".join(seg if code else NAMED_TARGET_RE.sub(fix, seg) for seg, code in order.outside_code(text))
+    return text, count
+
+
+def _leads_into(p: Path, real: str) -> bool:
+    """Does `p` lead into the folder whose real path is `real` — read by the file system (a nested case's `../README.md`)?"""
+    try:
+        to = os.path.realpath(p)
+    except (OSError, ValueError):
+        return False
+    return to == real or to.startswith(real + os.sep)
+
+
+def _inside(target: Path, folder: Path) -> Optional[Path]:
+    """`target` relative to `folder` when its path leads into it — the folder spelled in any letters' case or Unicode form
+    where the file system reads them as one (`…-SHOP/README.md` on macOS is inside `…-shop`; Codex, acceptance of 72.1),
+    asked of the file system, never assumed. An alias under another name is not the folder's spelling. None otherwise."""
+    try:
+        return target.relative_to(folder)
+    except ValueError:
+        pass
+    depth = len(folder.parts)
+    if len(target.parts) < depth or Path(*target.parts[:depth - 1]) != folder.parent:
+        return None
+    head = folder.parent / target.parts[depth - 1]
+    fold = lambda n: unicodedata.normalize("NFC", n).casefold()
+    try:
+        if fold(head.name) == fold(folder.name) and head.exists() and os.path.samefile(head, folder):
+            return Path(*target.parts[depth:]) if len(target.parts) > depth else Path(".")
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _links_old_place(text: str, old_name: str) -> bool:
+    """Does `text` still hold a link into the old folder after el's rewrite — in a form el's link reader does not rewrite
+    yet: a target with a space or a title, a reference definition (L15, L23; Codex, acceptance of 72.1, r6: a `file:` proof
+    with a space in its path)? Code is an example, not a link."""
+    o = re.escape(old_name)
+    prose = "".join(seg for seg, code in order.outside_code(text) if not code)
+    return bool(re.search(rf"\]\(\s*<?[^)\n]*?(?<![\w-]){o}(?![\w-])", prose, re.I)
+                or re.search(rf"^\s*\[[^\]\n]+\]:\s*<?\S*?(?<![\w-]){o}(?![\w-])", prose, re.I | re.M))
+
+
+def _dangles_after(q: Path, folder: Path, new: Path) -> bool:
+    """Does the link `q` lead nowhere once `folder` moves to `new`? Read before the move, by the file system, with the one
+    reader of a path's parts the links of documents follow (`_folder_part`): a link whose path names the folder — absolute,
+    or relative through its name, in any spelling the file system reads as it — names a place that will be gone; a link
+    outside the folder that resolves into it through an alias dangles with the alias (Codex, 72.1, r2–r7). A relative link
+    inside that does not name the folder moves with what it names."""
+    try:
+        said = os.readlink(q)
+    except OSError:
+        return False
+    if _folder_parts(said, q.parent, folder):
+        return True
+    real = os.path.realpath(folder)
+    return not _leads_into(q.parent, real) and _leads_into(q, real)
+
+
+def _project_markdown(project: Path, cases: Optional[set] = None) -> List[Path]:
+    """Markdown files of the project that no case holds — beside the cases (`.cases/RULES.md`), in the project's folders
+    (`docs/handbook.md`), the recipes, the people cards — and the agent's instruction files anywhere, a case's hidden
+    folder too. Never inside `.git`, a dependency tree or a case's own documents (the rename reads those itself)."""
+    found: List[Path] = []
+    stack = [(project, False)]
+    while stack:
+        d, in_case = stack.pop()
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                if e.is_dir(follow_symlinks=False):  # a case is what el finds as one — a dated folder under docs/ is a
+                    if e.name != ".git" and e.name not in store.DEPENDENCY_DIRS:  # folder (Codex, r28)
+                        here = os.path.realpath(e.path)
+                        stack.append((Path(e.path), in_case or (here in cases if cases is not None else
+                                                                store.is_case_dir(Path(e.path)))))
+                elif e.is_file() and e.name.lower().endswith(".md") and (not in_case or e.name.lower() in INSTRUCTION_NAMES):
+                    found.append(Path(e.path))
+            except OSError:
+                continue
+    return found
+
+
+def _project_links(project: Path) -> List[Path]:
+    """Every symbolic link in the project that opens now — the cases (hidden folders too), `.someday/`, the project's own
+    folders (`tools/alias` — Codex, 72.1, r8); never inside `.git` or a dependency tree. One cheap walk: a link is told by
+    its directory entry."""
+    found: List[Path] = []
+    stack = [project]
+    while stack:
+        d = stack.pop()
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                if e.is_symlink():
+                    if os.path.exists(e.path):
+                        found.append(Path(e.path))
+                elif e.is_dir(follow_symlinks=False) and e.name != ".git" and e.name not in store.DEPENDENCY_DIRS:
+                    stack.append(Path(e.path))
+            except OSError:
+                continue
+    return found
+
+
+def _dangling_now(links: List[Path], old: Path, new: Path) -> List[Path]:
+    """Of the links that opened before the move, those that open no more — each where it lies now. Measured, not
+    predicted: a chain (`chain → direct → <old>`), an alias, a link through another spelling of the path all show here
+    the same way (Codex, acceptance of 72.1, r2–r8). el names them and writes no link of anyone's."""
+    gone = []
+    for q in links:
+        now = _under_moved(q, old, new)
+        if now.is_symlink() and not os.path.exists(now):
+            gone.append(now)
+    return gone
+
+
+def _absolute_case_files(case: Path, new: Path) -> List[Path]:
+    """The three files of the renamed case, or of a case inside it, that are links leading nowhere once the folder moves —
+    by an absolute path, or a relative one through the old name (Codex, acceptance of 72.1, r4, r6): the rename would fail
+    half-way, so it is refused first."""
+    found = []
+    for c in [case] + [d for d in store.scan(store.find_root(case))[0] if case.resolve() in d.resolve().parents]:
+        for fname in store.FILES:
+            f = store.file_path(c, fname)
+            if f.is_symlink() and _chain_dangles(f, case, new):
+                found.append(f)
+    return found
+
+
+def _chain_dangles(f: Path, folder: Path, new: Path, depth: int = 0) -> bool:
+    """Does a link lead nowhere after the move through any link on its way — a link of the chain (`TODO.md → data/alias →
+    <old>/…` — Codex, 72.1, r16) or a folder link inside a path it names (`alias/plan.md`, `alias → <old>/data` — r17)?
+    Each link is asked as `_dangles_after` asks one."""
+    q, seen = f, set()
+    for _ in range(40):
+        if depth > 8 or not q.is_symlink() or q in seen:
+            return False
+        seen.add(q)
+        if _dangles_after(q, folder, new):
+            return True
+        try:
+            nxt = Path(os.path.join(q.parent, os.readlink(q)))
+        except OSError:
+            return False
+        for k in range(1, len(nxt.parts)):  # the folders on the way, a link among them asked the same way
+            part = Path(*nxt.parts[:k])
+            if part.is_symlink() and _chain_dangles(part, folder, new, depth + 1):
+                return True
+        q = nxt
+    return False
+
+
+def _rename_owned(c: Path, name: str, text: str, old: Path, new: Path, names: Dict[str, str],
+                  is_parent: bool = False) -> Tuple[str, str, int]:
+    """One of the three files of case `c` with what it says of the renamed case following it: (with the names, with the
+    old names kept, how many places changed) — its links, and what names the case by its folder alone: the bare names el
+    wrote before 1.31.0 and an item's `— after: <case>` (F19). A bare name is the parent's to read — another case with a
+    child of the same folder name means its own child (Codex, acceptance of 72.1, r27): only the parent's file changes."""
+    plain = grammar.mend_cuts(text) if name == "JOURNAL.md" else text  # a link el once cut is found whole (2026-10-15)
+    full, n = _rebase_case_links(plain, c, old, new, names)
+    bare, _ = _rebase_case_links(plain, c, old, new, {})
+    link = _case_link(new.name, _is_project(c))
+    subs = []
+    if name == "README.md":  # the child's `parent:` and the parent's `ждёт:`, as bare names
+        if c.parent.resolve() == old.resolve():
+            subs.append((rf"^- parent: {re.escape(old.name)}( · .*)?$", lambda m: f"- parent: [{new.name}](../README.md){m.group(1) or ''}"))
+        if is_parent:
+            subs.append((rf"^- ждёт: {re.escape(old.name)}$", lambda m: f"- ждёт: {link}"))
+    if name == "TODO.md" and is_parent:
+        subs.append((rf"^  - waits: {re.escape(old.name)}$", lambda m: f"  - waits: {link}"))
+        # an item that waits for the child by its folder name (`el todo after 1.1 <case>`) waits for it under its new one
+        subs.append((rf"^(.* — after: (?:[^—\n]*?, )?){re.escape(old.name)}((?:, [^—\n]*)?(?: — .*)?)$",
+                     lambda m: f"{m.group(1)}{new.name}{m.group(2)}"))
+    for pattern, repl in subs:
+        full, k = re.subn(pattern, repl, full, flags=re.M)
+        bare = re.sub(pattern, repl, bare, flags=re.M)
+        n += k
+    if name == "JOURNAL.md" and n:
+        full, bare = _rewrap_events(full), _rewrap_events(bare)  # a headline el's rewrite pushed past F7 wraps
+    return full, bare, n
+
+
+INSTRUCTION_NAMES = {n.lower() for n in onboarding.FILES}  # CLAUDE.md · AGENTS.md · GEMINI.md, in any letters' case
+
+
+def _from_before_el(c: Path) -> bool:
+    """Is `c` a case el does not write into until migrated — a file outside the grammar, or one el cannot read as text at
+    all? One reader for every place the rename asks (Codex, acceptance of 72.1, r24: the case's own files; r25: its
+    parent's — the same question asked a second time, without the guard)."""
+    for n in store.FILES:
+        f = store.file_path(c, n)
+        try:
+            if f.exists():
+                f.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            return True  # not text el reads: el writes nothing into it
+        except OSError:
+            return True
+    return any(migrate.legacy_reason(c, n) for n in store.FILES)
+
+
+def _read_loose(f: Path) -> str:
+    """A file el only reads to name it — lower-cased, bad bytes replaced, "" when it cannot be read."""
+    try:
+        return f.read_bytes().decode("utf-8", errors="replace").lower()
+    except OSError:
+        return ""
+
+
+def _other_names(f: Path) -> bool:
+    """Does the file have another name (a hard link)? Written, the other name — anywhere — would change with it."""
+    try:
+        return f.stat().st_nlink > 1
+    except OSError:
+        return False
+
+
+def _doc_case(root: Path, f: Path) -> Optional[Path]:
+    """The case a document lies in — the innermost case folder above it; the project case of root mode for a document of
+    the project (Codex, acceptance of 72.1, r2: its proof read as changed); None elsewhere (`.someday/`)."""
+    for d in f.parents:
+        if d == root:
+            return None
+        if d == root.parent:
+            return store.project_case(root)
+        if store.is_case_dir(d):
+            return d
+    return None
+
+
+def _under_moved(p: Path, old: Path, new: Path) -> Path:
+    """Where `p`, taken before `old` moved to `new`, lies now — its folders resolved, `p` itself not: a link inside the case
+    moves with it, whatever it points at (Codex, acceptance of 72.1, r3)."""
+    real, frm = Path(os.path.realpath(Path(p).parent)) / Path(p).name, Path(os.path.realpath(old))
+    try:
+        return new / real.relative_to(frm)
+    except ValueError:
+        return p
+
+
+def _names_left_outside(root: Path, old_name: str) -> List[str]:
+    """Files el does not write that still spell the old folder — `path:line`, from where el runs: the project's top markdown
+    files (CLAUDE.md, AGENTS.md, a README of the project), its recipes in `.howto/`, the people cards (el writes nothing into
+    a card, L10). el names them; the agent edits them."""
+    project = root.parent
+    pc = store.project_case(root)
+    own = {store.file_path(pc, n).resolve() for n in store.FILES} if pc is not None else set()
+    cases = {os.path.realpath(c) for c in store.all_cases(root) if not _is_project(c)}
+    candidates = [f for f in _project_markdown(project, cases) if f.resolve() not in own]  # every markdown file outside the
+    # cases — `docs/handbook.md`, `.cases/RULES.md` (Codex, r27) — and instruction files anywhere, in any letters' case
+    howto = project / ".howto"
+    if howto.is_dir():
+        candidates += sorted(f for f in howto.rglob("*.md") if f.is_file())
+    candidates += store.people_cards(root)
+    found: List[str] = []
+    for f in candidates:
+        try:  # bad bytes replaced: a file el only reads to name it is named whatever else it holds (Codex, r19)
+            lines = f.read_bytes().decode("utf-8", errors="replace").split("\n")
+        except OSError:
+            continue
+        spelled = re.compile(rf"{re.escape(old_name)}(?![\w-])", re.I)  # the folder in any letters' case (r17), not a
+        # longer name that begins with it
+        found += [f"{_from_cwd(f)}:{i}" for i, ln in enumerate(lines, 1) if spelled.search(ln)]
+    return found
+
+
+def _from_cwd(path: Path) -> str:
+    try:
+        return Path(os.path.relpath(path, Path.cwd())).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def case_rename(root: Path, case: Path, name: str, by: Optional[str], said: str) -> Outcome:
+    """The case's name follows its work (a report and the owner's word, 2026-12-04): the README title and the titles of
+    TODO and JOURNAL say the new name, the folder takes it with its date of birth kept, every link into the case follows it
+    — in each case of the space, in `.someday/` — and so does every session's hand on it; the journal keeps the old name,
+    the new one and the owner's words. Only on the owner's direct word to this rename: without it, el asks nothing of the
+    files and prints the question to put to him. The project case of root mode is the project's folder: its title only."""
+    out = Outcome()
+    title = " ".join((name or "").split())
+    if not title:
+        raise StoreError("usage: el case rename \"<the new name>\" --by owner \"<the owner's words to this rename>\"", 2)
+    readme_body = _readme_text(case, out)
+    first = readme_body.split("\n", 1)[0]
+    old_title = first[2:].strip() if first.startswith("# ") else case.name
+    project = _is_project(case)
+    folder = case.name if project else _rename_folder(case, title)
+    if grammar.is_closed(readme_body):
+        arg = store.case_arg(case, root)
+        raise StoreError(f"{case.name} is closed — el renames an open case; it goes on? el --case={_word(arg)} case reopen "
+                         f"\"why it goes on\", then the rename", 4)  # a name with a space, quoted (Codex, r12)
+    if folder == case.name and title == old_title:
+        raise StoreError(f"the case is named «{title}» already, folder {case.name} — nothing to rename, nothing was written", 4)
+    new = case.parent / folder
+    moves = folder != case.name
+    if moves and (new.exists() or new.is_symlink()):
+        raise StoreError(f"{_from_cwd(new)} already exists — another name, or that folder moved away first; nothing was "
+                         f"written", 4)
+    question = (f"rename the case \"{old_title}\" to \"{title}\"" + (f" — folder {case.name} → {folder}" if moves else "")
+                + "?")
+    by = (by or "").strip()
+    words = " ".join((said or "").split())
+    # the case named on the door itself: run as printed from another hand, it renames this case and no other (Codex, 72.1)
+    here = f"el --case={_word(store.case_arg(case, root))} case"
+    # a name that begins with a dash is read as an option: the options go first and `--` ends them — the one order the
+    # argparse of Python 3.9 reads too (Codex, acceptance of 72.1, r2)
+    door = (f"{here} rename {_q(title)} --by owner \"<the owner's words, as said>\"" if not title.startswith("-") else
+            f"{here} --by owner rename -- {_q(title)} \"<the owner's words, as said>\"")
+    if by.lower() != "owner" or not words:
+        who = (f"--by {by} is not the owner's word; " if by and by.lower() != "owner" else
+               "the owner's words are missing; " if by else "")
+        raise StoreError(f"a case is renamed only on the owner's direct word to this rename — {who}nothing was written\n"
+                         f"  ask the owner, and wait for the answer: {question}\n"
+                         f"  {RENAME_GENERAL}; the answer, as said:", 4, recovery=door)
+    if RENAME_PLACEHOLDER_RE.match(words):
+        raise StoreError(f"«{words}» is the place for the owner's words, not his words — ask: {question} — nothing was "
+                         f"written", 4, recovery=door)
+    # every name el prints in its question — the folders too, when the folder moves (Codex, r31; root mode prints none — a
+    # project folder «Yes?» hid the answer's question, r33): the new ones first, masked anywhere; the old ones where quoted
+    known = (title, folder if moves else "", old_title, case.name if moves else "")
+    yes = _rename_says_yes(words, known)
+    if not yes or not _names_the_rename(words, title, folder if moves else ""):
+        what = ("does not speak of the rename" if yes else "holds a question or a no"
+                if _rename_yes_word(words, known) is not None else "does not begin with a yes")
+        raise StoreError(f"«{words}» {what} — the owner's rule (2026-12-04): his direct yes to THIS rename, «yes, rename "
+                         f"it», never a general word; a no, a doubt, a question are not his yes — nothing was written\n"
+                         f"  ask the owner: {question}\n"
+                         f"  his answer, quoted — a plain yes first (yes · да · ага · согласен …), the rename in it "
+                         f"(rename · переименуй, or the new name), no question and no «no»: --by owner \"да, "
+                         f"переименуй\"", 4,
+                         recovery=door)
+    parent = store.parent_case(case, root)
+    touched: List[str] = []
+    base = store._hands_base()
+    if moves and base is not None and _inside(Path(os.path.realpath(base)), Path(os.path.realpath(case))) is not None:
+        raise StoreError(f"el keeps its sessions' memory inside this case ({base}, EL_HANDS_DIR) — the move would carry it "
+                         f"away and every hand with it; nothing was written: keep it outside the cases (unset EL_HANDS_DIR, "
+                         f"or point it elsewhere), then the rename", 4)  # Codex, acceptance of 72.1, r19
+    stuck = _absolute_case_files(case, new) if moves else []
+    if stuck:
+        def rel(f: Path) -> str:  # a target that begins with a dash reads as an option to ln (Codex, 72.1, r10); read
+            r = os.path.relpath(os.path.realpath(f), os.path.realpath(f.parent))  # from the real folder: `.cases` may
+            # itself be a link (r19)
+            return r if not r.startswith("-") else f"./{r}"
+        fixes = " && ".join(f"ln -sfn {_word(rel(f))} {_word(_from_cwd(f))}" for f in stuck)
+        raise StoreError(f"{', '.join(_from_cwd(f) for f in stuck)}: a case file that is a link through the old folder's "
+                         f"path leads nowhere once the folder moves — nothing was written; make it relative first:\n"
+                         f"  {fixes}", 4, recovery=door.replace("\"<the owner's words, as said>\"", _q(words)))
+    if moves:
+        names = {case.name: folder, _case_key(root, case): _case_key(root, new)}
+        changed: List[Tuple[Path, str]] = []  # documents whose links follow: (file, new text)
+        owned: List[Tuple[Path, str, str, str]] = []  # (case, file name, with names, without)
+        heads = {"README.md": f"# {title}", "TODO.md": f"# TODO — {title}", "JOURNAL.md": f"# JOURNAL — {title}"}
+        left_inside: List[Path] = []  # files in the cases el leaves as they are and names: a link elsewhere, a legacy file
+        unread: List[Path] = []  # files whose link into the case has a form el does not rewrite yet (L15, L23)
+        spelled = case.name.lower()  # a link into the case spells its folder — in any letters' case (Codex, 72.1)
+        for c in store.all_cases(root):
+            legacy = _from_before_el(c)  # from before el: nothing is
+            for f in store.case_files(c, ".md"):  # written into it until migrated — named (Codex, 72.1, r2: docs changed)
+                if f.parent == c and f.name.lower() in {n.lower() for n in store.FILES}:
+                    continue  # the project case's documents too, as `el mv` reads them in root mode
+                if f.is_symlink():  # a link — to a file elsewhere, to itself — is never written and never resolved to judge
+                    if spelled in _read_loose(f):  # whose it is: a loop raised on Python 3.9 (Codex, 72.1, r21)
+                        left_inside.append(f)
+                    continue
+                try:
+                    project_file = _is_project(c) and not _versioned(c, f) and not _el_writes(c, f)  # root mode: code and
+                    # its docs (`src/README.md`) are the project's; el's own phase files are the case's (Codex, r18)
+                except (OSError, RuntimeError):
+                    project_file = _is_project(c)
+                if f.name.lower() in INSTRUCTION_NAMES or project_file:  # the project's, as the agent's instruction file
+                    # is, in any letters' case (`docs/claude.md` — r15) —
+                    if spelled in _read_loose(f):  # named, never written, wherever they lie (Codex, 72.1, r10–r12, r19)
+                        left_inside.append(f)
+                    continue
+                try:
+                    with f.open(encoding="utf-8", newline="") as fh:  # its line endings as written
+                        text = fh.read()
+                except UnicodeDecodeError:  # not UTF-8: written back it would lose its bytes — named when it names the
+                    if spelled in _read_loose(f):  # old place (Codex, acceptance of 72.1, r18)
+                        left_inside.append(f)
+                    continue
+                except OSError:
+                    continue
+                if spelled not in text.lower():
+                    continue
+                new_text, n = _rebase_case_links(text, f.parent, case, new, names)
+                if f.is_symlink() or legacy or _other_names(f):  # a link to a file elsewhere, a file with another name
+                    # (a hard link — CLAUDE.md beside it: Codex, r14): written, it would change that file too; old:
+                    # that file; a case from before el takes no write — named whenever it leads into the old place (r7)
+                    if n or _links_old_place(new_text, case.name):
+                        left_inside.append(f)
+                    continue
+                if _links_old_place(new_text, case.name):
+                    unread.append(f)
+                if n:
+                    changed.append((f, new_text))
+            for fname in ("README.md", "TODO.md", "JOURNAL.md"):
+                f = store.file_path(c, fname)
+                if not f.exists():
+                    continue
+                if legacy:  # what names the old folder in it is named, as a file el does not write
+                    try:
+                        if spelled in f.read_text(encoding="utf-8", errors="replace").lower():
+                            left_inside.append(f)
+                    except OSError:
+                        pass
+                    continue
+                text, _ = stamp.split(store.read(c, fname))
+                seen = grammar.mend_cuts(text) if fname == "JOURNAL.md" else text  # a link el once cut across lines is
+                if c != case and spelled not in seen.lower():  # found whole before it is looked for (Codex, r27)
+                    continue
+                full, bare, n = _rename_owned(c, fname, text, case, new, names,
+                                              is_parent=parent is not None and c.resolve() == parent.resolve())
+                if _links_old_place(full, case.name):
+                    unread.append(f)
+                if c == case:
+                    full, bare = _retitled(full, heads[fname]), _retitled(bare, heads[fname])
+                elif not n:
+                    continue  # nothing of the renamed case in it: another case's file is not written for el's own reasons
+                if full != text:
+                    owned.append((c, fname, full, bare))
+        sd = _someday_dir(root)
+        sd_away = sd.is_symlink() or (sd.is_dir() and not _leads_into(sd, os.path.realpath(root.parent)))  # a link:
+        for f in sorted(sd.glob("*.md")) if sd.is_dir() else []:  # its files are not the project's (Codex, 72.1, r13)
+            try:
+                text = f.read_text(encoding="utf-8")
+            except UnicodeDecodeError:  # not UTF-8: named when it names the old place, never written (r19)
+                if spelled in _read_loose(f):
+                    left_inside.append(f)
+                continue
+            except OSError:
+                continue
+            if spelled not in text.lower():
+                continue
+            new_text, n = _rebase_case_links(text, sd, case, new, names)
+            if sd_away or f.is_symlink() or _other_names(f) or f.name.lower() in INSTRUCTION_NAMES:  # kept elsewhere — `.howto`
+                # behind a `.someday` link (Codex, r14) — or an instruction file:
+                if n or _links_old_place(new_text, case.name):  # named, never written (Codex, 72.1, r12)
+                    left_inside.append(f)
+                continue
+            if _links_old_place(new_text, case.name):
+                unread.append(f)
+            if n:
+                changed.append((f, new_text))
+        owners = list(dict.fromkeys(o for f, _ in changed for o in [_doc_case(root, f)] if o is not None))
+        fresh = [x for o in owners for x in _fresh_proofs(o)]  # L8: el's rewrite of a document is not a change of content
+        shown: List[Path] = []
+        for f, new_text in changed:
+            store.write_file(f, new_text)
+            shown.append(f)
+        for c, fname, full, bare in owned:
+            try:
+                out.absorb(store.write(c, fname, full))
+            except StoreError as e:  # a renamed link made a line of the agent's too long: its name stays, the path follows
+                if e.code != 3 or full == bare:
+                    raise
+                out.absorb(store.write(c, fname, bare))
+                out.warn(f"{c.name}/{fname}: link names kept as they were — the new name would break a limit; the paths follow")
+            if c != case:
+                shown.append(store.file_path(c, fname))
+        old_rel = os.path.relpath(os.path.realpath(case), os.path.realpath(root.parent))
+        fresh = [(_under_moved(o, case, new), keys) for o, keys in fresh]  # taken before the move: where each owner lies now
+        shown = [_under_moved(f, case, new) for f in shown]
+        left_inside = [_under_moved(f, case, new) for f in left_inside]
+        links_before = _project_links(root.parent)  # what opens now, checked again after the move
+        unread = list(dict.fromkeys(_under_moved(f, case, new) for f in unread))
+        env = os.environ.get("EL_CASE")
+        try:  # the case EL_CASE picks, where it lies after the move — a nested one too (Codex, acceptance of 72.1)
+            env_case = _under_moved(store.resolve_case(root, env), case, new) if env else None
+        except StoreError:
+            env_case = None  # it picked no single case before; after the move it may pick one (Codex, r24)
+        store.move_dir(case, new)
+        new_rel = os.path.relpath(os.path.realpath(new), os.path.realpath(root.parent))
+        old_case, case = case, new
+        hands, unfollowed, unread_hands = store.follow_rename(root, old_rel, new_rel)
+        left_inside += _dangling_now(links_before, old_case, case)
+        old_spelled = re.compile(rf"{re.escape(old_case.name)}(?![\w-])", re.I)  # measured after the writes: a link to a
+        left_inside = [f for f in left_inside if not (f.is_symlink() and os.path.exists(f)  # document el rewrote reads the
+                                                      and not old_spelled.search(_read_loose(f)))]  # new name (r39)
+        touched = [_from_cwd(f) for f in shown]
+    else:
+        old_case, hands, unfollowed, left_inside, env, env_case, unread, unread_hands = case, 0, [], [], None, None, [], ""
+        for fname, head in (("README.md", f"# {title}"), ("TODO.md", f"# TODO — {title}"), ("JOURNAL.md", f"# JOURNAL — {title}")):
+            if store.file_path(case, fname).exists():
+                text, _ = stamp.split(store.read(case, fname))
+                if not text.startswith(head + "\n"):
+                    out.absorb(store.write(case, fname, _retitled(text, head)))
+        fresh = []
+    # the meaning in the headline the entry shows — the rename and the owner's words; the folders, a detail, in the body
+    text = f"дело переименовано: «{old_title}» → «{title}» · ответ владельца на вопрос el: «{words}»" + (
+        f"\nпапка: {old_case.name} → {folder}" if moves else "")
+    out.lines = log(case, "DECISION", text, phase="0").lines + out.lines
+    if parent is not None and _from_before_el(parent):
+        parent = None  # a parent from before el: nothing is written into it until migrated
+    if moves and parent is not None:  # its journal names the old folder in history: where it went, in its own story
+        out.lines = log(parent, "DECISION", f"вложенное дело переименовано: {old_case.name} → "
+                                            f"{_case_link(folder, _is_project(parent))}", phase=_phase_of(_todo(parent), parent)
+                        ).lines + out.lines
+    _write_readme(case, _readme_text(case, out), out)  # Links and the drawn lines from the files where they are now
+    if parent is not None:
+        _refresh_readme(parent, out)  # its cases block and `ждёт:` from the folder on disk
+    _carry_versions(fresh, out)
+    out.say(f"renamed: «{old_title}» → «{title}» · " + (f"folder {old_case.name} → {folder}" if moves else
+            ("the project case is the project's folder: its title only" if project else f"folder stays {folder}")))
+    if touched:
+        out.say(f"  links into it followed: {', '.join(touched[:8])}" + (f" … +{len(touched) - 8}" if len(touched) > 8 else ""))
+    if moves:
+        if hands:
+            out.say(f"  hand: {hands} session(s) holding it hold it under the new name")
+        if unread_hands:  # the sessions' memory could not be listed: no hand followed, and el says so (Codex, r16)
+            hands_dir = _word(str(store._hands_base()))  # the folder itself, never cut out of a message (r37: `Hands: Team`)
+            out.say(f"  hands NOT followed — el could not read its sessions' folder ({unread_hands}): once el may (chmod "
+                    f"u+rwx {hands_dir}), a session that held this case, or a case inside it, takes it again — el case use "
+                    f"{_word(store.case_arg(case, root))} · or the case inside it it held")  # r36: the door passes the wall
+        if unfollowed:  # a hand el could not rewrite still names the old folder: its session's next bare command guesses
+            held_now = list(dict.fromkeys(_word(store.case_arg(root.parent / rel, root)) if rel and (root.parent / rel).is_dir()
+                                          else f"{_word(store.case_arg(case, root))} (el could not read which it held: this "
+                                               f"case or one inside it)" for _, rel in unfollowed))  # r36
+            fix = " ".join(_word(str(f)) for f, _ in unfollowed)  # the door el prints must pass the same wall (r35)
+            out.say(f"  hand NOT followed — {len(unfollowed)} session file(s) el may not write "
+                    f"({', '.join(str(f) for f, _ in unfollowed[:3])}): once el may write them (chmod u+rw {fix}), such a "
+                    f"session takes its case again — " + " · ".join(f"el case use {a}" for a in held_now))
+        if env:  # what EL_CASE picks now, said whenever it differs from what it picked before the rename
+            try:
+                now = store.resolve_case(root, env)
+            except StoreError:
+                now = None
+            if env_case is None and now is not None:  # no single case before, one now: bare writes land there (r24)
+                out.say(f"  EL_CASE={env} is set in this shell and picked no single case before — the rename left it one: "
+                         f"bare commands go to {store.case_arg(now, root)} now; another: export EL_CASE=<case>")
+            elif env_case is not None and (now is None or now.resolve() != env_case.resolve()):  # a suffix may pick another
+                # case now (Codex, r7)
+                ours = _inside(Path(os.path.realpath(env_case)), Path(os.path.realpath(case))) is not None
+                went = (f"bare commands go to {store.case_arg(now, root)} now" if now is not None
+                        else "bare commands refuse")
+                why = ("named the old folder" if ours else
+                       "picked another case, and the new name now matches it too")  # Codex, r17: it never named this one
+                out.say(f"  EL_CASE={env} is set in this shell and {why} — {went}: "
+                        f"export EL_CASE={_word(store.case_arg(env_case, root))}")
+        # what the agent has to edit is printed whole, one per line — a «+2» hides the two it needs (Codex, 72.1, r9)
+        if unread:  # a link el's reader does not rewrite yet leads nowhere now: named, never silent (Codex, 72.1, r6)
+            out.say(f"  a link into the old folder in a form el does not rewrite yet (a space or a title in its path, a "
+                    f"reference definition — Later L15, L23) leads nowhere now; edit it ({len(unread)}):",
+                    *[f"    {_from_cwd(f)}" for f in unread])
+        written = {os.path.realpath(store.file_path(c, n)) for c in store.all_cases(root) for n in store.FILES}
+        outside = [x for x in _names_left_outside(root, old_case.name)  # a recipe a case file links to IS that case file:
+                   if os.path.realpath(x.rsplit(":", 1)[0]) not in written]  # written by el, not left (Codex, r11)
+        lined = {x.rsplit(":", 1)[0] for x in outside}  # a file named with its line, once
+        left = list(dict.fromkeys([x for x in (_from_cwd(f) for f in left_inside) if x not in lined] + outside))
+        if left:
+            out.say(f"  still naming the old folder — el leaves these as they are (outside the cases, a person's card, a "
+                    f"link to a file elsewhere or to the folder, a case from before el); edit them ({len(left)}):",
+                    *[f"    {x}" for x in left])
+    out.say("  the owner's words are in the journal beside the rename (DECISION)")
+    return out
+
+
 def case_cancel(root: Path, case: Path, why: str) -> Outcome:
     """The whole case is not needed (F20): open phases collapse with the reason, the case closes as
     «снято», the parent gets one line. Nested cases must already be closed or cancelled."""

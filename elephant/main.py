@@ -76,6 +76,7 @@ EXAMPLES = """examples
   el case new --root "my app" --goal "…"   root mode: the project folder itself is the top case
   el case list                         open cases first (progress · next · due), closed as a count + latest few, pre-el cases as a count; --all names every one
   el case use connect-database         switch the hand (like `cf target` / `oc project`)
+  el case rename "retirement — both of us" --by owner "да, переименуй"   the case outgrew its name: bare, it prints the question for the owner; his yes to it renames — links and hands follow the folder
   el spawn "db unreachable from server" --goal "server cannot reach the database, cause unknown"
   el done "database connected and validated"
   el done --by owner "принимаю"         a top case the agents made ready: the owner's word closes it (his words, quoted)
@@ -384,9 +385,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--file", default=None, help="a whole README to validate and write (`-` = stdin)")
     s.add_argument("--phases", metavar="N,M-K", help="add/edit path only: the phases that stand on the line")
 
-    s = sub.add_parser("case", help="case new <name> --goal … · case list · case use <name> · case cancel \"why\" · case reopen \"why\" · case new --root", allow_abbrev=False)
-    s.add_argument("action", choices=["new", "list", "use", "cancel", "reopen"])
+    s = sub.add_parser("case", help="case new <name> --goal … · case list · case use <name> · case cancel \"why\" · case reopen \"why\" · case rename \"new name\" --by owner \"his words\" · case new --root", allow_abbrev=False)
+    s.add_argument("action", choices=["new", "list", "use", "cancel", "reopen", "rename"])
     s.add_argument("name", nargs="?")
+    s.add_argument("said", nargs="?", help="rename only: the owner's words, as said, to this very rename")
+    s.add_argument("--by", help="rename only: owner — a case is renamed on the owner's direct word to that rename")
     s.add_argument("--goal")
     s.add_argument("--root", action="store_true", help="root mode: the project folder itself becomes the top case")
     s.add_argument("--all", action="store_true", help="list only: every closed case, not just the latest few")
@@ -531,7 +534,7 @@ OPTION_ACTIONS = {
              "run": ("accept", "reopen"), "sample": ("brief",)},
     "phase": {"goal": ("plan", "open"), "why": ("open",), "result": ("close",), "reflect": ("close",), "align": ("close",), "rest": ("close",),
               "howto": ("close",), "edit": ("note",), "drop": ("note",), "path": ("close",)},
-    "case": {"goal": ("new",), "root": ("new",), "all": ("list",)},  # Codex acceptance: `case cancel --goal …` closed the case
+    "case": {"goal": ("new",), "root": ("new",), "all": ("list",), "by": ("rename",)},  # Codex acceptance: `case cancel --goal …` closed the case
     "readme": {"file": (None,), "phases": ("add", "edit")},  # None — the bare call: `el readme --file x` writes, `readme set … --file x` dropped it
 }
 BARE = {"todo": "shows the plan", "readme": "writes the README"}
@@ -969,6 +972,9 @@ def _run(argv=None) -> int:
             out = commands.doctor()
             print("\n".join(out.lines))
             return 0
+        if args.cmd == "case" and getattr(args, "said", None) and args.action != "rename":  # the second text is rename's
+            raise StoreError(usage_error("el case", f"unrecognized arguments: {args.said} — the text is one argument: put "
+                                                    f"it in one pair of quotes"), 2, recovery=usage_recovery("el case"))
         if args.cmd == "case" and args.action == "new":
             if not (args.name or args.root) or not args.goal:
                 raise StoreError("usage: el case new <name> --goal \"one line\" [--root] — with --root the name defaults to the "
@@ -1025,6 +1031,9 @@ def _run(argv=None) -> int:
         if args.cmd == "case":
             if args.action == "list":
                 out = commands.case_list(root, everything=args.all)
+            elif args.action == "rename":  # the name follows the work, on the owner's word (a report, 2026-12-04)
+                target = store.hand(root, args.case)
+                out = commands.case_rename(root, target, args.name or "", args.by, args.said or "")
             elif args.action in ("cancel", "reopen"):
                 target = store.hand(root, args.case)
                 act = commands.case_cancel if args.action == "cancel" else commands.case_reopen

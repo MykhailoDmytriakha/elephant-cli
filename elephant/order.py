@@ -302,7 +302,7 @@ def _scan_folder(d: Path, rel: str) -> Folder:
                 folder.other.append((f"{child.name}/", f"{rel}/{child.name}"))  # never walked (two live reports, 2026-11-01)
             elif not _is_case_dir(child):
                 folder.subs.append(_scan_folder(child, f"{rel}/{child.name}"))
-        elif child.suffix.lower() == ".md":
+        elif child.suffix.lower() == ".md" and not (child.is_symlink() and not child.exists()):
             size = child.stat().st_size
             folder.docs.append(Doc(f"{rel}/{child.name}", child, read_summary(child), size))
             folder.md_bytes += size
@@ -317,6 +317,8 @@ def phases_folder(case: Path) -> Optional[Folder]:
         return None
     folder = Folder("phases", d)
     for child in sorted(d.glob("*.md"), key=lambda p: (int(re.match(r"(\d+)", p.name).group(1)) if re.match(r"\d+", p.name) else 0, p.name)):
+        if not child.exists():  # a link that leads nowhere is no phase file to read (L21)
+            continue
         folder.docs.append(Doc(f"phases/{child.name}", child, phase_summary(child), child.stat().st_size))
         folder.md_bytes += child.stat().st_size
     return folder

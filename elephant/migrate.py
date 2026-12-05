@@ -105,7 +105,10 @@ def legacy_reason(case: Path, name: str) -> Optional[str]:
     p = store.file_path(case, name)
     if not p.exists():
         return None
-    text = p.read_text(encoding="utf-8")
+    try:
+        text = p.read_text(encoding="utf-8")
+    except UnicodeDecodeError:  # not text el reads at all: the read door says so with its own door (iconv), not a crash
+        return None             # here, in every caller that only asked «legacy?» (Codex, acceptance of 72.1, r26)
     ok, state = stamp.verify(text)
     result = {"README.md": grammar.parse_readme, "TODO.md": grammar.parse_todo, "JOURNAL.md": grammar.parse_journal}[name](text)
     # Legacy = the grammar rejects it AND el never stamped it. A stamped file that broke since
