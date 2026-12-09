@@ -876,8 +876,8 @@ def _owner_waits(case: Path, todo: grammar.Todo, readme_body: str, journal: Opti
                          + ", ".join(f"{p.n} {p.name}" for p in unagreed)
                          + " (the work does not stop for it; a close without it is marked)")
     if _ready_value(readme_body):  # el writes ready: only where the owner's word closes the case
-        unscoped = [p.n for p in todo.phases if p.done and not _cancelled(p) and _scope_mark_at(p.summary or "") is not None
-                    and not _closer_wrote_mark(journal, p.n, p.summary or "", p.name)]
+        unscoped = [p.n for p in todo.phases if p.done and not _cancelled(p)
+                    and (tl := _drawn_tally(case, p)) is not None and _scope_mark_at(p.summary or "", tl) is not None]
         parts.append("your word that closes the case — it is ready"
                      + (f"; phase{'s' if len(unscoped) > 1 else ''} {_numbers(unscoped)} closed without your scope"
                         if unscoped else ""))
@@ -2210,12 +2210,26 @@ def _outside_copy_refusal(case: Path, items, proofs, outcome: str = "", tokens: 
         # any file the call names that el versions and that holds this version takes the line in the merge — the line of
         # the item or a new one (Codex acceptance, rounds 15–16: a copy inside the case named beside the archive; a file
         # moved where el keeps no version is no such file) — so no copy is asked there
-        if fp and any(p is not None and _versioned(case, p) and _fingerprint(p) == fp and _reads_back(case, p)
-                      for p in (_token_path(case, tok) for tok in tokens or [])):
-            continue
         served = [(it, old) for it in (items if fp else []) for old in [next((_link_path(pr) for k, pr in
                   it.evidence if k == "file" and grammar.split_fingerprint(pr)[1] == fp
                   and _fingerprint(case / _link_path(pr)) != fp), None)] if old is not None]
+        holder = next((p for p in (_token_path(case, tok) for tok in tokens or []) if p is not None
+                       and _versioned(case, p) and _fingerprint(p) == fp and _reads_back(case, p)), None) if served else None
+        if holder is None and fp:  # or the item's own line whose file still holds it (Codex acceptance, round 21: an archive
+            holder = next((case / _link_path(pr) for it in items for k, pr in it.evidence  # beside an unchanged file)
+                           if k == "file" and grammar.split_fingerprint(pr)[1] == fp
+                           and _fingerprint(case / _link_path(pr)) == fp and _versioned(case, case / _link_path(pr))
+                           and _reads_back(case, case / _link_path(pr))), None)  # the same two questions as a named holder
+            served = served or [(it, "") for it in items if any(k == "file" and grammar.split_fingerprint(pr)[1] == fp
+                                                               for k, pr in it.evidence)]
+        if holder is not None:  # the version is kept in the case by a file the call names: the archive is not needed, and
+            # added beside it, it would stand as a line with no version — gone when the archive is cleared away (Codex
+            # acceptance, round 20). Refused with the door: the call without it.
+            refs = [it.ref for it, _ in served]
+            raise StoreError(f"{', '.join(refs)}: {_shown_path(src)} holds the version done against (#{fp}), and "
+                             f"{os.path.relpath(holder, case)} — named in the same call — keeps it in the case already; "
+                             f"the archive outside would stand as a line el cannot version: nothing was written", 4,
+                             recovery=f"your call again without {' and '.join(_typed(case, tokens, src, proof, fp))}")
         if not served:
             continue
         refs, old = [it.ref for it, _ in served], served[0][1]
@@ -2269,7 +2283,9 @@ def _typed(case: Path, tokens: Optional[List[str]], src: Path, proof: str, fp: s
     hard link with `]` in its name, read back through el's link, named nothing)."""
     words = []
     for tok in tokens or []:
-        found = _token_file(case, tok)
+        found, at = _token_file(case, tok), _token_path(case, tok)
+        if at is not None and _versioned(case, at):  # a file of the case is no archive, a hard link to it neither (round 21)
+            continue
         same = found is not None and (_same_file(found, src) or (fp and not _versioned(case, found) and _fingerprint(found) == fp))
         if same and _word(tok) not in words:
             words.append(_word(tok))
@@ -3075,7 +3091,14 @@ def _attach_evidence(case: Path, todo: grammar.Todo, phase: grammar.Phase, items
         out.absorb(_write_todo(case, todo))
         refs = ", ".join(sorted({it.ref for it, *_ in renewed}, key=lambda r: [int(x) for x in r.split(".")]))
         shown = " · ".join(f"{k} {pr}".strip() for k, pr in proofs)
-        changes = "; ".join(f"{path} #{was} → #{now}" for _, path, was, now in renewed)
+        def merged(it, path: str, now: str) -> str:  # a renewed line that is one proof with another now says so (round 20) —
+            kept = {_link_path(pr): grammar.split_fingerprint(pr)[1] for k, pr in it.evidence if k == "file"}  # of its own
+            if path in kept:                                                                    # item (round 21)
+                return ""
+            other = next((p for p, v in kept.items() if v == now), None)
+            return f", one proof with {other} now" if other else ""
+        changes = "; ".join(f"{it.ref} {path} #{was} → #{now}{merged(it, path, now)}" if len({x[0].ref for x in renewed}) > 1
+                            else f"{path} #{was} → #{now}{merged(it, path, now)}" for it, path, was, now in renewed)
         sid = session_id()
         text = f"{refs}: {shown} — {outcome} (new version: {changes})"
         try:  # the proof shown carries its version mark; the tail says the change — dropped when it is what overflows
@@ -7293,10 +7316,10 @@ def phase_agree(case: Path, n: int, text: str) -> Outcome:
     if phase is None:
         raise _no_phase_in_todo(case, n, f"el phase agree {n} {'-- ' if _reads_as_option('phase', text) else ''}{_q(text)}",
                                 _event_refusal("DECISION", f"объём фазы {n} утверждён владельцем: «{text}»"))
-    if phase.done and not _cancelled(phase) and _scope_mark_at(phase.summary or "") is not None:
-        journal = _journal(case)
-        if not _scope_agreed(journal, n) and not _closer_wrote_mark(journal, n, phase.summary or "", phase.name):
-            return _agree_late(case, todo, phase, text, out)
+    if phase.done and not _cancelled(phase):
+        tally = _drawn_tally(case, phase)
+        if tally is not None and _scope_mark_at(phase.summary or "", tally) is not None and not _scope_agreed(_journal(case), n):
+            return _agree_late(case, todo, phase, text, out, tally)
     if phase.done:
         raise StoreError(f"phase {n} {phase.name} is closed — its scope is history; the next one: el phase plan N \"Name\"", 4)
     out.lines += log(case, "DECISION", f"объём фазы {n} утверждён владельцем: «{text}»", f"p{n}").lines
@@ -7311,72 +7334,35 @@ SCOPE_LATE = "scope agreed by the owner, recorded after close"  # the mark lifte
 # el's count exactly as `_acceptance_tally` draws it, standing right before the mark: «N of M done accepted», its kinds
 # «<words> <n>» after « — », its «re-ran R of T run proof(s)» (Codex acceptance, rounds 8–10: «acceptance: pending»,
 # «… done accepted elsewhere», «… done accepted — elsewhere» in an older el's close words)
-# what el itself draws after the closer's words on a closed phase's TODO line: the count, a scope mark, the date and file
-EL_TAIL_RE = re.compile(r"^(?: · acceptance: \d+ of \d+ done accepted(?: — [^·\n]+? \d+(?: · [^·\n]+? \d+)*)?"
-                        r"(?: · re-ran \d+ of \d+ run proof\(s\))?)?"
-                        r"(?: · scope not agreed by the owner| · scope agreed by the owner, recorded after close)?"
-                        r"(?: · \d{4}-\d{2}-\d{2} · \[[^\]]*\]\([^)]*\))?\s*$")
-SCOPE_TALLY = re.compile(r" · acceptance: \d+ of \d+ done accepted(?: — [^·\n]+? \d+(?: · [^·\n]+? \d+)*)?"
-                         r"(?: · re-ran \d+ of \d+ run proof\(s\))?$")
 SCOPE_MARK_TAIL = re.compile(r"^(?: · \d{4}-\d{2}-\d{2} · \[[^\]]*\]\([^)]*\))?\s*$")
 
 
-def _scope_mark_at(line: str) -> Optional[int]:
-    """Where el's mark «scope not agreed by the owner» starts in a closed phase's line. The words are el's: a close or a
-    restate whose words hold them is refused (`_own_words_refusal`), so the last one on the line is the mark el appended
-    (Codex acceptance, rounds 1–4: a quote, a cancel reason, a rule dropped or added after the close, a journal line
-    wrapped or restated in the same minute — every reading of the line against the closer's words had an edge; el reserving
-    its words has none)."""
-    mark = f" · {SCOPE_UNAGREED}"
-    at = line.rfind(mark)
-    # where el puts it: after the acceptance count the rule «two hands» draws on every such line, and last or before the
-    # close date and the file link — a close by an older el whose words quoted the phrase, mid-sentence or at the end, is
-    # no mark (Codex acceptance, rounds 6–7)
-    return at if at >= 0 and SCOPE_TALLY.search(line[:at]) and SCOPE_MARK_TAIL.match(line[at + len(mark):]) else None
+def _scope_mark_at(line: str, tally: str) -> Optional[int]:
+    """Where el's mark «scope not agreed by the owner» starts in a closed phase's line — found by DERIVING the tail el drew
+    at the close, not by reading the closer's words: el writes the mark only under the rule «two hands», and always right
+    after its acceptance count, which is drawn from the phase's own items (`_acceptance_tally`). So the mark is el's where
+    the line holds « · acceptance: <that very count> · scope not agreed by the owner», last or before the close date and
+    the file link. Drawn, not written; checked against the source, not parsed (Codex acceptance, 2026-12-09, twenty rounds:
+    every reading of the line against the closer's words, and of the journal — whose events carry no mark of who wrote
+    them — met a look-alike). A line that does not match is left as it is: history is not rewritten on a guess."""
+    anchor = f" · acceptance: {tally} · {SCOPE_UNAGREED}"
+    at = line.rfind(anchor)
+    if at < 0 or not SCOPE_MARK_TAIL.match(line[at + len(anchor):]):
+        return None
+    return at + len(anchor) - len(SCOPE_UNAGREED) - 3
 
 
-def _closer_wrote_mark(journal: Optional[grammar.Journal], n: int, line: str, name: str = "") -> bool:
-    """The last «scope not agreed by the owner» on the line is the closer's, not el's — an older el took any words: the
-    phrase stands on the line no more often than in the closer's words. Which words are the closer's is asked of the
-    journal, and the journal is asked to explain the line: a close event in el's exact form, then each restate in its exact
-    form — «итог фазы N переписан: «<the words as they stood>» → «<new>»» — and the words this chain ends with stand at
-    the head of the line. An event an agent logged in a look-alike form does not reproduce the line and is passed by
-    (Codex acceptance, rounds 11–16). No chain explains the line — the line alone decides."""
-    phrase, cut = SCOPE_UNAGREED.lower(), " · acceptance: "
-    fold = lambda s: " ".join(s.split())
-    events = [(ev.type, fold(_event_words(ev))) for e in reversed(journal.entries) if e.phase == f"p{n}"
-              for ev in e.events] if journal is not None else []
-    close_head = re.compile(rf"{re.escape(name)} закрыта(?: \(шла параллельно фазе \d+, без открытия\)"
-                            rf"| \(закрыта до своей очереди, без открытия\))?(?: \({re.escape(SHORT_CLOSE)}\))?")
-    shown = fold(line)
-
-    def explains(words: str) -> bool:  # the words stand at the head of the line, and what follows them is el's own tail
-        return shown.startswith(words) and EL_TAIL_RE.match(shown[len(words):]) is not None
-
-    def chains(head: str, kept: str, rest):  # every way through the restates: a look-alike may be passed by (round 18)
-        yield head, kept
-        for j, (kind2, words2) in enumerate(rest):
-            opening = f"итог фазы {n} переписан: «{head}» → «"
-            if kind2 == "DECISION" and words2.startswith(opening) and words2.endswith("»"):
-                yield from chains(words2[len(opening):-1], kept, rest[j + 1:])
-
-    claims = []  # every chain of every close event that explains the line (rounds 17–19: a look-alike before the close,
-    for i, (kind, words) in enumerate(events):  # between, after it with the date or the whole line)
-        if kind != "PHASE" or " → " not in words or not close_head.fullmatch(words.split(" → ", 1)[0]):
-            continue
-        said = words.split(" → ", 1)[1]
-        head, kept = (said.split(cut, 1)[0], cut + said.split(cut, 1)[1]) if cut in said else (said, "")
-        restates = [ev for ev in events[i + 1:] if ev[0] == "DECISION"][:12]  # a bound: restates are few
-        claims += [h + k for h, k in chains(head, kept, restates) if explains(fold(h + k))]
-    if not claims:
-        return False
-    words = min(claims, key=len)  # the chain that claims the fewest words for the closer: a look-alike claims more
-    return shown.lower().count(phrase) <= words.lower().count(phrase)
+def _drawn_tally(case: Path, phase: grammar.Phase) -> Optional[str]:
+    """The acceptance count el drew on this closed phase's line, drawn again from its items at close — None when the file
+    holding them is gone: then el cannot check, and leaves the line as it is."""
+    if not _phase_file(case, phase.n, phase.name).exists():
+        return None
+    return _acceptance_tally(grammar.flat(_closed_phase_items(case, phase)))
 
 
-def _lift_mark(line: str, prefix: str = "") -> str:
+def _lift_mark(line: str, tally: str, prefix: str = "") -> str:
     body = line[len(prefix):] if prefix and line.startswith(prefix) else line
-    at = _scope_mark_at(body)
+    at = _scope_mark_at(body, tally)
     if at is None:
         return line
     return f"{line[:len(line) - len(body)]}{body[:at]} · {SCOPE_LATE}{body[at + len(SCOPE_UNAGREED) + 3:]}"
@@ -7397,23 +7383,23 @@ def _own_words_refusal(words: str, door: str):
                          f"hold it would read as el's; say it otherwise: nothing was written", 2, recovery=door)
 
 
-def _agree_late(case: Path, todo: grammar.Todo, phase: grammar.Phase, text: str, out: Outcome) -> Outcome:
+def _agree_late(case: Path, todo: grammar.Todo, phase: grammar.Phase, text: str, out: Outcome, tally: str) -> Outcome:
     """The owner's words on a phase closed with the mark «scope not agreed by the owner»: they were said, only written late
     (feedback 2026-12-09: the agree came after the close, the door said «its scope is history», and the closed line kept
     saying the owner had not agreed). The words go to the journal as an agree of that phase, and the mark becomes the
     truth of the record: agreed, recorded after close — on the TODO line and in the phase file, where it was written."""
     n = phase.n
     out.lines += log(case, "DECISION", f"объём фазы {n} утверждён владельцем: «{text}» (записано после закрытия)", f"p{n}").lines
-    phase.summary = _lift_mark(phase.summary or "")
+    phase.summary = _lift_mark(phase.summary or "", tally)
     out.absorb(_write_todo(case, todo))
     pf = _phase_file(case, n, phase.name)
     where = "TODO.md"
     if pf.exists():
         lines = pf.read_text(encoding="utf-8").split("\n")
         at = next((i for i, ln in enumerate(lines[:6]) if ln.startswith("result: ")
-                   and _scope_mark_at(ln[len("result: "):]) is not None), None)
+                   and _scope_mark_at(ln[len("result: "):], tally) is not None), None)
         if at is not None:
-            lines[at] = _lift_mark(lines[at], prefix="result: ")
+            lines[at] = _lift_mark(lines[at], tally, prefix="result: ")
             store.write_file(pf, "\n".join(lines))
             where += f", phases/{pf.name}"
     _sync_progress(case, todo, out)
@@ -11877,6 +11863,7 @@ def _closed_phase_items(case: Path, p: grammar.Phase) -> List[grammar.Item]:
     if not pf.exists():
         return []
     items: List[grammar.Item] = []
+    inline: Dict[int, Tuple[str, bool]] = {}  # an item's title as written, and whether it read as a proof
     node: Optional[grammar.Item] = None  # the item or sub-item whose lines are being read
     section = ""
     for ln in pf.read_text(encoding="utf-8").split("\n"):
@@ -11891,6 +11878,7 @@ def _closed_phase_items(case: Path, p: grammar.Phase) -> List[grammar.Item]:
             text, _, after = _split_suffixes(grammar.TALLY_RE.sub("", text))
             items.append(grammar.Item(p.n, int(m.group(1)), m.group(2) == "✓", text, 0, after=after,
                                       evidence=[(kind, proof)] if kind else []))
+            inline[id(items[-1])] = (m.group(3), bool(kind))
             node = items[-1]
             continue
         ms = re.fullmatch(rf"  - {p.n}\.(\d+)\.(\d+) ([✓✗]) (.*)", ln)  # F25: a sub-item under the item above
@@ -11913,6 +11901,10 @@ def _closed_phase_items(case: Path, p: grammar.Phase) -> List[grammar.Item]:
         ev = re.fullmatch(r"(\s+)- (file|ref|run|owner)(?:: (.+))?", ln)
         if ev and items:
             target = node if node is not items[-1] and len(ev.group(1)) >= 6 else items[-1]
+            if target is items[-1] and inline.get(id(target), ("", False))[1]:  # proof lines below: the title is words, not
+                raw = inline.pop(id(target))[0]                                # a proof (Codex acceptance, round 21: «Smoke
+                target.evidence = []                                          # check — run: printf ok» counted twice)
+                target.text, _, target.after = _split_suffixes(grammar.TALLY_RE.sub("", raw))
             target.evidence.append((ev.group(2), (ev.group(3) or "").strip()))
     return items
 

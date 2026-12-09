@@ -438,8 +438,13 @@ class OrderOfProofs(Base):  # Codex acceptance, round 12: the outcome of one cal
         shutil.copy(self.case() / "docs/note.txt", self.case().parent.parent / "archive.txt")
         self.write("Version B: the live file goes on.\n")
         code, out, err = run("todo", "done", "1.1", "file:archive.txt", "file:docs/b.txt", "Checked")
-        self.assertNotIn("lies outside the case", out + err, "b.txt holds the version: nothing to copy")
+        self.assertEqual(code, 4, out + err)
+        self.assertIn("your call again without file:archive.txt", err, "b.txt holds the version: nothing to copy (round 20)")
+        code, out, err = run("todo", "done", "1.1", "file:docs/b.txt", "Checked")
+        self.assertEqual(code, 0, out + err)
+        shutil.rmtree(self.case().parent.parent / ".backup") if (self.case().parent.parent / ".backup").exists() else None
         self.assertNotIn("changed since done", run("order")[1])
+        self.assertEqual(run("check")[0], 0, "no line stands on an archive that can be cleared away")
 
     def test_bytes_written_by_this_call_are_no_version_done_against(self):  # 74.7 — round 15
         self.write("b accepted\n", "docs/b.txt")
@@ -461,7 +466,11 @@ class OrderOfProofs(Base):  # Codex acceptance, round 12: the outcome of one cal
         shutil.copy(self.case() / "docs/note.txt", self.case() / "docs/kept a.txt")
         self.write("C\n")
         code, out, err = run("todo", "done", "1.1", "file:archive a.txt", "file:docs/kept a.txt", "Keep accepted A")
-        self.assertNotIn("lies outside the case", out + err, "the named inside copy takes the line")
+        self.assertEqual(code, 4, out + err)
+        self.assertIn("your call again without 'file:archive a.txt'", err, "the inside copy keeps it; the archive is not needed")
+        self.assertNotIn("cp -- ", err)
+        code, out, err = run("todo", "done", "1.1", "file:docs/kept a.txt", "Keep accepted A")
+        self.assertEqual(code, 0, out + err)
         self.assertNotIn("changed since done", run("order")[1])
 
     def test_the_door_promises_no_move_beside_a_new_version(self):  # 74.4 — Codex acceptance, round 17
@@ -542,6 +551,61 @@ class OrderOfProofs(Base):  # Codex acceptance, round 12: the outcome of one cal
         self.assertEqual(code, 0, out + err)
         shutil.rmtree(backup)
         self.assertEqual(run("check")[0], 0)
+
+    def test_the_receipt_says_a_renewed_line_is_one_proof_with_another(self):  # Codex acceptance, round 20
+        self.write("b accepted\n", "docs/b.txt")
+        run("todo", "reopen", "1.1", "two files")
+        run("todo", "done", "1.1", "file:docs/note.txt", "file:docs/b.txt", "Both ready")
+        code, err = self.accept()
+        self.assertEqual(code, 0, err)
+        shutil.copy(self.case() / "docs/note.txt", self.case() / "docs/b.txt")
+        shutil.copy(self.case() / "docs/note.txt", self.case() / "docs/c.txt")
+        code, out, err = run("todo", "done", "1.1", "file:docs/b.txt", "file:docs/c.txt", "A kept")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("one proof with docs/c.txt now", out + err)
+
+    def test_a_hard_link_inside_is_not_named_as_the_archive(self):  # 74.8 — Codex acceptance, round 21
+        import os as os_
+        code, err = self.accept()
+        self.assertEqual(code, 0, err)
+        backup = self.case().parent.parent / ".backup"
+        backup.mkdir()
+        shutil.copy(self.case() / "docs/note.txt", backup / "note.txt")
+        os_.link(backup / "note.txt", self.case() / "docs/kept.txt")
+        self.write("B\n")
+        code, out, err = run("todo", "done", "1.1", "file:.backup/note.txt", "file:docs/kept.txt", "Keep the approved note")
+        self.assertEqual(code, 4, out + err)
+        self.assertIn("your call again without file:.backup/note.txt", err)
+        self.assertNotIn("file:docs/kept.txt", err.split("recovery: ", 1)[1])
+
+    def test_an_archive_beside_an_unchanged_file_is_not_needed(self):  # 74.8 — Codex acceptance, round 21
+        code, err = self.accept()
+        self.assertEqual(code, 0, err)
+        backup = self.case().parent.parent / ".backup"
+        backup.mkdir()
+        shutil.copy(self.case() / "docs/note.txt", backup / "note.txt")
+        code, out, err = run("todo", "done", "1.1", "file:.backup/note.txt", "file:docs/note.txt", "Keep the approved note")
+        self.assertEqual(code, 4, out + err)
+        self.assertIn("your call again without file:.backup/note.txt", err)
+
+    def test_a_batch_receipt_reads_each_items_own_proofs(self):  # 74.9 — Codex acceptance, round 21
+        self.write("A\n", "docs/a.txt")
+        self.write("B\n", "docs/b.txt")
+        self.write("A\n", "docs/c.txt")
+        run("todo", "reopen", "1.1", "batch")
+        run("todo", "add", "1", "Second", "--expect", "[file: docs/b.txt]")
+        run("todo", "done", "1.1", "file:docs/a.txt", "file:docs/b.txt", "one")
+        run("todo", "done", "1.2", "file:docs/b.txt", "file:docs/c.txt", "two")
+        self.as_("reviewer1002")
+        run("todo", "accept", "1.1", "--by", "subagent", "ok")
+        run("todo", "accept", "1.2", "--by", "subagent", "ok")
+        self.as_("doer1002")
+        shutil.copy(self.case() / "docs/a.txt", self.case() / "docs/b.txt")
+        code, out, err = run("todo", "done", "1.1-1.2", "file:docs/b.txt", "file:docs/c.txt", "Use the shared revision")
+        self.assertEqual(code, 0, out + err)
+        line = next(ln for ln in (out + err).split("\n") if "new version recorded" in ln)
+        self.assertIn("1.1 docs/b.txt", line)
+        self.assertIn("one proof with", line)
 
     def test_the_move_story_follows_the_line_to_where_it_ends(self):  # 74.7 — Codex acceptance, round 19
         self.write("b accepted\n", "docs/b.txt")

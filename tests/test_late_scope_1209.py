@@ -110,6 +110,21 @@ class TheMarkIsElsNotAQuote(unittest.TestCase):  # Codex acceptance, 2026-12-09:
         code, out, err = run("phase", "close", "1", "снято: позже")  # the restate door is the same door
         self.assertEqual(code, 2, out + err)
 
+    def test_an_item_title_that_reads_like_a_proof(self):  # Codex acceptance, round 21: «— run: printf ok» in the title
+        os.environ["EL_SESSION"] = "late1209"
+        run("phase", "plan", "2", "Smoke", "--goal", "smoke [run: printf]")
+        self.close()  # phase 1 closed; open phase 2 under two hands, without the owner's scope
+        self.assertEqual(run("phase", "open", "2", "Smoke")[0], 0)
+        self.assertEqual(run("todo", "add", "2", "Smoke check — run: printf ok", "--expect", "[run: printf]")[0], 0)
+        self.assertEqual(run("todo", "done", "2.1", "run:printf ok → ok", "Smoke check passed")[0], 0)
+        os.environ["EL_SESSION"] = "hand1209"
+        self.assertEqual(run("todo", "accept", "2.1", "--by", "subagent", "--run", "printf ok → ok", "Repeated")[0], 0)
+        os.environ["EL_SESSION"] = "late1209"
+        self.assertEqual(run("phase", "close", "2", "Report checked")[0], 0)
+        code, out, err = run("phase", "agree", "2", "Owner approved before work")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(LATE, self.text("TODO.md"))
+
     def test_a_tab_inside_the_words_is_read_as_it_will_be_stored(self):  # Codex acceptance, round 5
         code, out, err = run("phase", "close", "1", "Drafted · scope\tnot agreed by the owner")
         self.assertEqual(code, 2, out + err)
@@ -326,22 +341,20 @@ class AnOlderElsWords(unittest.TestCase):  # Codex acceptance, round 11: the clo
         self.assertIn(LATE, self.text("TODO.md"))
 
 
-class TheMarksPlace(unittest.TestCase):  # Codex acceptance, round 6: an older el let the words be quoted mid-sentence
-    def test_only_where_el_puts_it(self):
+class TheMarksPlace(unittest.TestCase):  # the mark is found by drawing el's tail again from the phase's items
+    def test_only_the_tail_el_drew(self):
         from elephant import commands
+        tally = "1 of 1 done accepted — the owner's word 1"
         link = " · 2026-12-09 · [phases/1-draft.md](phases/1-draft.md)"
-        self.assertIsNone(commands._scope_mark_at(f"Drafted · {MARK} was an example{link}"))
-        self.assertIsNotNone(commands._scope_mark_at(f"Drafted · acceptance: 1 of 1 done accepted — the owner's word 1 · {MARK}{link}"))
-        self.assertIsNone(commands._scope_mark_at(f"Drafted · acceptance: pending · {MARK}{link}"), "an older el's words (round 8)")
-        self.assertIsNone(commands._scope_mark_at(f"Drafted · acceptance: 1 of 1 done accepted elsewhere · {MARK}{link}"),
-                          "an older el's words (round 9)")
-        self.assertIsNone(commands._scope_mark_at(f"Imported · acceptance: 1 of 1 done accepted — elsewhere · {MARK}{link}"),
-                          "an older el's words (round 10)")
-        self.assertIsNotNone(commands._scope_mark_at(
-            f"Drafted · acceptance: 2 of 2 done accepted — another session 1 · the owner's word 1 · re-ran 1 of 1 run "
-            f"proof(s) · {MARK}{link}"), "el's own count, every part of it")
-        self.assertIsNotNone(commands._scope_mark_at(f"Drafted · acceptance: 1 of 1 done accepted — another session 1 · {MARK}"))
-        self.assertIsNone(commands._scope_mark_at(f"Drafted example · {MARK}"), "an older el's words that end with it (round 7)")
+        self.assertIsNotNone(commands._scope_mark_at(f"Drafted · acceptance: {tally} · {MARK}{link}", tally))
+        self.assertIsNotNone(commands._scope_mark_at(f"Drafted · acceptance: {tally} · {MARK}", tally))  # the phase file
+        for line in (f"Drafted · {MARK} was an example{link}",                         # a quote mid-sentence (round 6)
+                     f"Drafted example · {MARK}{link}",                                 # words that end with it (round 7)
+                     f"Drafted · acceptance: pending · {MARK}{link}",                  # (round 8)
+                     f"Drafted · acceptance: 1 of 1 done accepted elsewhere · {MARK}{link}",       # (round 9)
+                     f"Imported · acceptance: 1 of 1 done accepted — elsewhere · {MARK}{link}",    # (round 10)
+                     f"Drafted · acceptance: 1 of 1 done accepted — another session 2 · {MARK}{link}"):  # (round 11)
+            self.assertIsNone(commands._scope_mark_at(line, tally), line)
 
 
 if __name__ == "__main__":

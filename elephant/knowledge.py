@@ -566,7 +566,9 @@ Two ends without evidence stay: `cancel N.M "why"` (not needed) · `reopen N.M "
   closes the case. His words said before and written only after the close still go in the same way: `phase agree N`
   on such a phase writes them, and the mark becomes «scope agreed by the owner, recorded after close» (2026-12-09).
   The words el draws on a closed phase's line are el's, and it reads the line by them — «снято:» first, «· acceptance:»,
-  both marks: a close or a restate whose words hold one is refused — say it otherwise.
+  both marks: a close or a restate whose words hold one is refused — say it otherwise. el finds its own mark by drawing
+  its tail again from the phase's items at close (the count, then the mark); a line where that tail is not found is left
+  as it is.
 - a detour (F26, the owner's word 2026-10-06): life goes sideways in the middle of a phase — something comes up that
   has to be done first («the furniture arrives: sign the lease»), or a step back must be redone («the bolt must be
   longer»). `el phase open K "Name" --goal "…" --why "what came up"` while phase P is in flight: P pauses — `[~]` in
