@@ -251,6 +251,73 @@ class AnOlderElsWords(unittest.TestCase):  # Codex acceptance, round 11: the clo
         code, out, err = run("phase", "agree", "1", "Owner confirmed earlier")
         self.assertEqual(code, 0, out + err)
 
+    def test_an_agents_event_named_like_the_close_is_no_close(self):  # 74.5 — Codex acceptance, round 15
+        self.start("1")
+        self.close_as_an_older_el("Drafted")
+        code, out, err = run("log", "--phase", "1", "PHASE", f"Draft закрыта по отчёту → screenshot quoted {MARK}")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(run("done", "Note ready")[0], 0)
+        self.assertIn("closed without your scope", self.text("README.md"), "el's own mark still waits for the owner")
+        code, out, err = run("phase", "agree", "1", "Owner confirmed before work")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(LATE, self.text("TODO.md"))
+
+    def test_an_agents_event_in_the_close_form_before_the_close(self):  # 74.3 — Codex acceptance, round 16
+        self.start("1")
+        code, out, err = run("log", "--phase", "1", "PHASE", f"Draft закрыта → portal showed {MARK}")
+        self.assertEqual(code, 0, out + err)
+        self.close_as_an_older_el("Drafted")
+        self.assertEqual(run("done", "Note ready")[0], 0)
+        code, out, err = run("phase", "agree", "1", "Owner confirmed before work")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(LATE, self.text("TODO.md"))
+
+    def test_an_agents_decision_in_the_restate_form(self):  # 74.5 — Codex acceptance, round 16
+        self.start("1")
+        self.close_as_an_older_el("Drafted")
+        for words in (f"итог фазы 1 переписан: «X» → «Y» ref «{MARK}»", f"итог фазы 1 переписан: «X» → «{MARK}»"):
+            code, out, err = run("log", "--phase", "1", "DECISION", words)
+            self.assertEqual(code, 0, out + err)
+        code, out, err = run("phase", "agree", "1", "Owner confirmed before work")
+        self.assertEqual(code, 0, out + err)
+
+    def test_a_look_alike_of_the_whole_line_logged_before_the_close(self):  # 74.5 — Codex acceptance, round 17
+        self.start("1")
+        code, out, err = run("log", "--phase", "1", "PHASE",
+                             f"Draft закрыта → Drafted · acceptance: 1 of 1 done accepted — the owner's word 1 · {MARK}")
+        self.assertEqual(code, 0, out + err)
+        self.close_as_an_older_el("Drafted")
+        code, out, err = run("phase", "agree", "1", "Approved before drafting")
+        self.assertEqual(code, 0, out + err)
+
+    def test_look_alikes_by_hand_do_not_hide_els_mark(self):  # 74.3 / 74.5 — Codex acceptance, rounds 17–18
+        for steps in (
+            # a restate look-alike copying the whole line with the words as they stood (round 17 — was named a boundary)
+            [("close", "Drafted"), ("log", "DECISION", "итог фазы 1 переписан: «Drafted» → «Drafted · acceptance: 1 of 1 done "
+                                   f"accepted — the owner's word 1 · {MARK}»")],
+            # a close look-alike before, a restate look-alike between, the real restate after (round 18)
+            [("log", "PHASE", f"Draft закрыта → Final draft · acceptance: 1 of 1 done accepted — the owner's word 1 · {MARK}"),
+             ("close", "Board draft"), ("log", "DECISION", "итог фазы 1 переписан: «Board draft» → «Review draft»"),
+             ("close", "Final draft")],
+            # a close look-alike after, copying the whole TODO line with its link (round 19)
+            [("close", "Board draft"), ("log", "PHASE", "Draft закрыта → Board draft · acceptance: 1 of 1 done accepted — "
+                                         f"the owner's word 1 · {MARK} · 2026-12-09 · [phases/1-draft.md](phases/1-draft.md)")],
+            # a close look-alike after, with the date (round 18)
+            [("close", "Board draft"), ("log", "PHASE", f"Draft закрыта → Board draft · acceptance: 1 of 1 done accepted — "
+                                         f"the owner's word 1 · {MARK} · 2026-12-09")]):
+            self.tearDown()
+            self.setUp()
+            self.start("1")
+            for step in steps:
+                if step[0] == "close":
+                    code, out, err = run("phase", "close", "1", step[1])
+                else:
+                    code, out, err = run("log", "--phase", "1", step[1], step[2])
+                self.assertEqual(code, 0, f"{step}: {out + err}")
+            code, out, err = run("phase", "agree", "1", "The owner agreed before drafting")
+            self.assertEqual(code, 0, f"{steps}: {out + err}")
+            self.assertIn(LATE, self.text("TODO.md"))
+
     def test_els_own_mark_is_still_lifted(self):
         self.start("1")
         self.close_as_an_older_el("Drafted")

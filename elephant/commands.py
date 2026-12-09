@@ -1743,6 +1743,37 @@ def _file_value(case: Path, value: str) -> str:
     return value
 
 
+def _reads_back(case: Path, target: Path) -> bool:
+    """el's link to this file, as `done` writes it, names this very file when read back — a name with `]` and the like
+    does not yet (L15), and a proof moved onto it would read «gone» (Codex acceptance, round 19)."""
+    try:
+        rel = os.path.relpath(target, case)
+        _, proof = _parse_evidence(case, "N.M", f"file:./{rel}")
+    except Exception:
+        return False
+    found = _evidence_file(case, _link_path(grammar.split_fingerprint(proof)[0]))
+    return found is not None and _same_file(found, target)
+
+
+def _token_path(case: Path, token: str) -> Optional[Path]:
+    """The path a typed `file:` word names, unresolved — a link or a hard link inside the case is the case's file there
+    (Codex acceptance, round 17: `docs/approved.txt` hard-linked to the archive was taken for the archive)."""
+    kind, _, value = token.strip().partition(":")
+    if kind.strip().lower() != "file" or not value.strip():
+        return None
+    try:
+        value = _file_value(case, value.strip())
+    except StoreError:
+        return None
+    for base in (case, _project_root(case)):
+        try:
+            if (base / value).is_file():
+                return base / value
+        except (OSError, ValueError):  # a folder without access: Python 3.9 raises where newer ones answer False
+            continue                    # (Codex acceptance, round 18)
+    return None
+
+
 def _token_file(case: Path, token: str) -> Optional[Path]:
     """The file a typed `file:` word names, read by the door's own normalization — never by reading back the link el
     built from it (Codex acceptance, round 11: «Archive [signed].txt» — a `]` in the name, and the link read back named
@@ -2169,13 +2200,21 @@ def _outside_copy_refusal(case: Path, items, proofs, outcome: str = "", tokens: 
         src = _token_file(case, proof)  # what the agent typed, read by the door — not el's link read back (round 11)
         if src is None or _versioned(case, src):  # what carries a version is `_versioned`'s word — root mode too (round 4)
             continue
-        if any(_same_file(src, f[0]) for f in found):  # one file however it was typed — one copy (Codex, round 10)
-            continue
+        if any(_same_file(src, f[0]) or (_fingerprint(src) and _fingerprint(src) == f[1]) for f in found):
+            continue  # one file however typed (round 10), one copy per version (round 17: two archives, two copies, one orphan)
         fp = _fingerprint(src)
         # only a proof whose own file no longer holds the version done against: one that still holds it stands, and a
         # copy has nothing to take over (Codex acceptance, round 14: the door promised a move that did not happen)
-        served = [(it, old) for it in (items if fp else []) for old in [next((_link_path(pr) for k, pr in it.evidence
-                  if k == "file" and grammar.split_fingerprint(pr)[1] == fp
+        # and not where another file of the item that the call names still holds that version: the stale line moves
+        # onto it, and a copy would be left with no line (Codex acceptance, round 15) — the merge's own rule, asked here
+        # any file the call names that el versions and that holds this version takes the line in the merge — the line of
+        # the item or a new one (Codex acceptance, rounds 15–16: a copy inside the case named beside the archive; a file
+        # moved where el keeps no version is no such file) — so no copy is asked there
+        if fp and any(p is not None and _versioned(case, p) and _fingerprint(p) == fp and _reads_back(case, p)
+                      for p in (_token_path(case, tok) for tok in tokens or [])):
+            continue
+        served = [(it, old) for it in (items if fp else []) for old in [next((_link_path(pr) for k, pr in
+                  it.evidence if k == "file" and grammar.split_fingerprint(pr)[1] == fp
                   and _fingerprint(case / _link_path(pr)) != fp), None)] if old is not None]
         if not served:
             continue
@@ -2191,7 +2230,8 @@ def _outside_copy_refusal(case: Path, items, proofs, outcome: str = "", tokens: 
             steps = []
             break
         token = f"file:{dest}" if re.fullmatch(r"\w[\w./-]*", dest) else f"file:./{dest}"
-        swaps.append(f"{_word(token)} in place of {' or '.join(_typed(case, tokens, src, proof))}")
+        typed = _typed(case, tokens, src, proof, fp)  # each of them, not either (Codex acceptance, round 19)
+        swaps.append(f"{_word(token)} in place of " + (typed[0] if len(typed) == 1 else f"each of {' and '.join(typed)}"))
         if (case / dest).exists():
             continue
         folder = (case / dest).parent  # the folder may be gone; `--`: a name may start with a dash (Codex, round 2)
@@ -2201,14 +2241,14 @@ def _outside_copy_refusal(case: Path, items, proofs, outcome: str = "", tokens: 
     refs = list(dict.fromkeys(r for _, _, rs, *_ in found for r in rs))
     who = _refs_arg(refs)
     if len(swaps) == len(found):
-        door = ((f"copy it into the case — the same bytes, no new claim: {' && '.join(steps)}; then " if steps
+        door = ((f"copy it into the case — the same bytes: {' && '.join(steps)}; then " if steps
                  else "the copy is in the case already: ")
-                + f"your call again with {' · '.join(swaps)} — the proof moves to the copy")
+                + f"your call again with {' · '.join(swaps)} — the version done against is then kept in the case")
     else:  # one has no ready place: every archive is named, none dropped (Codex, round 6); where to, in words el can
         # stand behind — a folder of the case el versions (Codex, round 7: «beside» named a folder el does not version)
         door = ("copy each into a folder of the case that el keeps versions of (el help evidence) — " + " · ".join(
-                    f"{' or '.join(_typed(case, tokens, s, pr))} (the version of {old})" for s, _, _, old, _, pr in found)
-                + " — then your call again with file:<each copy> in place of each; the proof moves there")
+                    f"{' and '.join(_typed(case, tokens, s, pr, v))} (the version of {old})" for s, v, _, old, _, pr in found)
+                + " — then your call again with file:<each copy> in place of each; the version done against is then kept in the case")
     src, fp = found[0][0], found[0][1]
     raise StoreError(f"{', '.join(refs)}: {_shown_path(src)} holds the version {who} {'was' if len(refs) == 1 else 'were'} "
                      f"done against (#{fp}), but it lies outside the case — el keeps versions of the case's files only "
@@ -2223,14 +2263,15 @@ def _same_file(a: Path, b: Path) -> bool:
         return False
 
 
-def _typed(case: Path, tokens: Optional[List[str]], src: Path, proof: str) -> List[str]:
+def _typed(case: Path, tokens: Optional[List[str]], src: Path, proof: str, fp: str = "") -> List[str]:
     """Every `file:` word of the call that names this very file, as the agent typed it — each one to swap in its own call
     (Codex, round 10: `file:archive.txt file:./archive.txt` — the swap named one, the retry met the other; round 11: a
     hard link with `]` in its name, read back through el's link, named nothing)."""
     words = []
     for tok in tokens or []:
         found = _token_file(case, tok)
-        if found is not None and _same_file(found, src) and _word(tok) not in words:
+        same = found is not None and (_same_file(found, src) or (fp and not _versioned(case, found) and _fingerprint(found) == fp))
+        if same and _word(tok) not in words:
             words.append(_word(tok))
     return words or [_word(proof)]
 
@@ -2905,6 +2946,7 @@ def _merge_proofs(case: Path, it: grammar.Item, proofs, moved: Optional[list] = 
     proofs = sorted(proofs, key=lambda kp: (0, "") if kp[0] == "file" and _link_path(kp[1]) in standing
                     else (1, _link_path(kp[1])) if kp[0] == "file" and _link_path(kp[1]) in was_at  # by path (round 14)
                     else (2, _link_path(kp[1]) if kp[0] == "file" else ""))
+    fresh: set = set()  # lines whose bytes this call wrote (a new version, a new file) — no version anything was done against
     for kind, proof in proofs:
         if kind != "file":
             if (kind, proof) not in it.evidence:
@@ -2918,18 +2960,30 @@ def _merge_proofs(case: Path, it: grammar.Item, proofs, moved: Optional[list] = 
         # the same bytes are one proof (2026-11-13); which line stands is not the order of the words: a line whose file
         # the call names in the bytes it already held stands, others move onto it (Codex acceptance, round 13: two
         # accepted files, one given the other's bytes — the order of the two words decided which path stayed)
+        # and only a version something was done against moves: bytes this very call wrote are no such version (Codex
+        # acceptance, round 15: two lines renewed to one new version — the output called it «the version done against»)
         stale = {_link_path(pr) for k, pr in it.evidence if version and k == "file" and _link_path(pr) != path
                  and grammar.split_fingerprint(pr)[1] == version and _link_path(pr) not in standing}
+        told = stale - fresh  # the same bytes are one proof, new bytes too (round 18: a file and its copy in one done
+        # gave two lines); only a version something was done against is told as moved (round 15)
         if path not in was_at and version and any(k == "file" and _link_path(pr) in standing
                                                   and grammar.split_fingerprint(pr)[1] == version for k, pr in it.evidence):
             continue  # a new path in the bytes a standing line holds is that proof already: one line (2026-11-13)
         if stale and moved is not None:
-            moved.extend((it.ref, old, path, version) for old in sorted(stale))
+            for old in sorted(stale):  # told from the state before the call (round 17), and to where the line ends — a line
+                prior = [m for m in moved if m[0] == it.ref and m[2] == old]  # moved here earlier in this call goes on with
+                for m in prior:                                                # it (round 19)
+                    moved.remove(m)
+                if prior:
+                    moved.extend((it.ref, m[1], path, m[3]) for m in prior)
+                elif old in told:
+                    moved.append((it.ref, old, path, version))
         same = [j for j, (k, pr) in enumerate(it.evidence) if k == "file" and _link_path(pr) == path]
         if not same:
             at = next((j for j, (k, pr) in enumerate(it.evidence) if k == "file" and _link_path(pr) in stale), None)
             if at is None:
                 it.evidence.append((kind, proof))
+                fresh.add(path)
             else:
                 it.evidence[at] = (kind, proof)  # in its place: the proof moved, it did not change
             it.evidence = [(k, pr) for k, pr in it.evidence if not (k == "file" and _link_path(pr) in stale)]
@@ -2944,6 +2998,8 @@ def _merge_proofs(case: Path, it: grammar.Item, proofs, moved: Optional[list] = 
         it.evidence[same[0]] = (kind, proof)
         for j in reversed(same[1:]):
             del it.evidence[j]
+        if now != was:  # a version written in this call — a first one too (Codex acceptance, round 16: a folder el
+            fresh.add(path)  # began to version gave its line a first version, taken for «the version done against»)
         if was and now != was:
             renewed = (path, was, now)
             if renewals is not None:  # every path renewed, by path: the story of a move reads its own file (Codex, round 3)
@@ -7255,6 +7311,11 @@ SCOPE_LATE = "scope agreed by the owner, recorded after close"  # the mark lifte
 # el's count exactly as `_acceptance_tally` draws it, standing right before the mark: «N of M done accepted», its kinds
 # «<words> <n>» after « — », its «re-ran R of T run proof(s)» (Codex acceptance, rounds 8–10: «acceptance: pending»,
 # «… done accepted elsewhere», «… done accepted — elsewhere» in an older el's close words)
+# what el itself draws after the closer's words on a closed phase's TODO line: the count, a scope mark, the date and file
+EL_TAIL_RE = re.compile(r"^(?: · acceptance: \d+ of \d+ done accepted(?: — [^·\n]+? \d+(?: · [^·\n]+? \d+)*)?"
+                        r"(?: · re-ran \d+ of \d+ run proof\(s\))?)?"
+                        r"(?: · scope not agreed by the owner| · scope agreed by the owner, recorded after close)?"
+                        r"(?: · \d{4}-\d{2}-\d{2} · \[[^\]]*\]\([^)]*\))?\s*$")
 SCOPE_TALLY = re.compile(r" · acceptance: \d+ of \d+ done accepted(?: — [^·\n]+? \d+(?: · [^·\n]+? \d+)*)?"
                          r"(?: · re-ran \d+ of \d+ run proof\(s\))?$")
 SCOPE_MARK_TAIL = re.compile(r"^(?: · \d{4}-\d{2}-\d{2} · \[[^\]]*\]\([^)]*\))?\s*$")
@@ -7276,29 +7337,41 @@ def _scope_mark_at(line: str) -> Optional[int]:
 
 def _closer_wrote_mark(journal: Optional[grammar.Journal], n: int, line: str, name: str = "") -> bool:
     """The last «scope not agreed by the owner» on the line is the closer's, not el's — an older el took any words: the
-    phrase stands on the line no more often than in the closer's current words, as the journal keeps them (the PHASE
-    close event `… закрыта … → <words>`, then each restate `итог фазы N переписан: «old» → «new»`, counted as its whole
-    minus the words it replaced — no split on its arrows). Counted, not found: a quote of the closer's and el's own mark
-    can stand on one line (Codex acceptance, rounds 11–12). No close in the journal — the line alone decides."""
+    phrase stands on the line no more often than in the closer's words. Which words are the closer's is asked of the
+    journal, and the journal is asked to explain the line: a close event in el's exact form, then each restate in its exact
+    form — «итог фазы N переписан: «<the words as they stood>» → «<new>»» — and the words this chain ends with stand at
+    the head of the line. An event an agent logged in a look-alike form does not reproduce the line and is passed by
+    (Codex acceptance, rounds 11–16). No chain explains the line — the line alone decides."""
     phrase, cut = SCOPE_UNAGREED.lower(), " · acceptance: "
-    events = [ev for e in reversed(journal.entries) if e.phase == f"p{n}" for ev in e.events] if journal is not None else []
-    head = kept = None  # the phrase in the closer's words before their first « · acceptance: », and from it on — oldest first
-    for ev in events:
-        words = " ".join(_event_words(ev).split())  # cut as the restate cuts — case and all (round 14), counted folded
-        if ev.type == "PHASE" and " → " in words and words.split(" → ", 1)[0].startswith(f"{name} закрыта"):
-            said = words.split(" → ", 1)[1]  # el's own close event: the phase's name, then «закрыта» (round 14: a logged
-            head = said.split(cut, 1)[0].lower().count(phrase)  # «Проверка закрыта → …» was read as the close)
-            kept = said.split(cut, 1)[1].lower().count(phrase) if cut in said else 0
-        elif ev.type == "DECISION" and words.startswith(f"итог фазы {n} переписан:") and head is not None:
-            words = words.lower()
-            # a restate replaces the words before « · acceptance: » and keeps the rest on the line (`_restate_closed`): what
-            # the closer wrote is now the new words and what was kept (Codex acceptance, round 13: a kept quote counted −1)
-            head = words.count(phrase) - head
-    if head is None:
+    fold = lambda s: " ".join(s.split())
+    events = [(ev.type, fold(_event_words(ev))) for e in reversed(journal.entries) if e.phase == f"p{n}"
+              for ev in e.events] if journal is not None else []
+    close_head = re.compile(rf"{re.escape(name)} закрыта(?: \(шла параллельно фазе \d+, без открытия\)"
+                            rf"| \(закрыта до своей очереди, без открытия\))?(?: \({re.escape(SHORT_CLOSE)}\))?")
+    shown = fold(line)
+
+    def explains(words: str) -> bool:  # the words stand at the head of the line, and what follows them is el's own tail
+        return shown.startswith(words) and EL_TAIL_RE.match(shown[len(words):]) is not None
+
+    def chains(head: str, kept: str, rest):  # every way through the restates: a look-alike may be passed by (round 18)
+        yield head, kept
+        for j, (kind2, words2) in enumerate(rest):
+            opening = f"итог фазы {n} переписан: «{head}» → «"
+            if kind2 == "DECISION" and words2.startswith(opening) and words2.endswith("»"):
+                yield from chains(words2[len(opening):-1], kept, rest[j + 1:])
+
+    claims = []  # every chain of every close event that explains the line (rounds 17–19: a look-alike before the close,
+    for i, (kind, words) in enumerate(events):  # between, after it with the date or the whole line)
+        if kind != "PHASE" or " → " not in words or not close_head.fullmatch(words.split(" → ", 1)[0]):
+            continue
+        said = words.split(" → ", 1)[1]
+        head, kept = (said.split(cut, 1)[0], cut + said.split(cut, 1)[1]) if cut in said else (said, "")
+        restates = [ev for ev in events[i + 1:] if ev[0] == "DECISION"][:12]  # a bound: restates are few
+        claims += [h + k for h, k in chains(head, kept, restates) if explains(fold(h + k))]
+    if not claims:
         return False
-    if head < 0:  # the count does not add up: el cannot tell whose the phrase is, and leaves the line as it is
-        return True
-    return " ".join(line.split()).lower().count(phrase) <= head + kept
+    words = min(claims, key=len)  # the chain that claims the fewest words for the closer: a look-alike claims more
+    return shown.lower().count(phrase) <= words.lower().count(phrase)
 
 
 def _lift_mark(line: str, prefix: str = "") -> str:
