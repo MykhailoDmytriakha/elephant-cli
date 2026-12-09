@@ -497,7 +497,10 @@ moves: `el todo done N.M file:<path> "what this version is"` records the new ver
 over, the old verdict stays in the journal) · kept a copy of the version done against before going on (`cp map.html
 map.v1.html`)? `el todo done N.M file:<the copy>` moves the proof there, at once, whether or not the file changed yet —
 the same bytes, so the doer, the acceptance and the result stay; words given with the move go to the journal, no other
-RESULT; a copy beside the file, of its type, el finds and names itself · `el todo reopen N.M "why"`. Several items
+RESULT; a copy beside the file, of its type, el finds and names itself. The copy lies inside the case: el versions the
+case's files only, so a copy in the project (`.backup/`) is refused with the `cp` that puts it in the case (feedback
+2026-12-02). Make the copy before any `done` names it: a copy that was a proof line of its own, in other bytes, is a new
+version when it changes — an acceptance does not record which bytes it saw (feedback 2026-12-05) · `el todo reopen N.M "why"`. Several items
 on one file are one door: `el todo done 2.1-2.4 file:<path> "what this version is"` — one command, one RESULT. A
 file that only grows (a log, a sheet) still asks it: el says when the file reads appended (the version done against
 as its beginning), as a hint — 8 hex prove no beginning, and an addition can take back what was proven (2026-11-30). A proof
@@ -560,7 +563,10 @@ Two ends without evidence stay: `cancel N.M "why"` (not needed) · `reopen N.M "
   `el phase agree N "the owner's words"` — at the boundary, before opening; under the case rule «two hands»
   Order names a running phase without it (`el help acceptance`). It is no lock: the work goes on while the owner is
   away, and a close without it marks the phase line «scope not agreed by the owner» — he sees it before his word
-  closes the case.
+  closes the case. His words said before and written only after the close still go in the same way: `phase agree N`
+  on such a phase writes them, and the mark becomes «scope agreed by the owner, recorded after close» (2026-12-09).
+  The words el draws on a closed phase's line are el's, and it reads the line by them — «снято:» first, «· acceptance:»,
+  both marks: a close or a restate whose words hold one is refused — say it otherwise.
 - a detour (F26, the owner's word 2026-10-06): life goes sideways in the middle of a phase — something comes up that
   has to be done first («the furniture arrives: sign the lease»), or a step back must be redone («the bolt must be
   longer»). `el phase open K "Name" --goal "…" --why "what came up"` while phase P is in flight: P pauses — `[~]` in
@@ -674,7 +680,10 @@ Two ends without evidence stay: `cancel N.M "why"` (not needed) · `reopen N.M "
   el prints in that answer carries the same --case; the hand moves only by `el case use <name>` (and by case new,
   spawn, a plain write). A harness that gives el no session id keeps that rule: set EL_SESSION, or pass
   --case. A write through the hand, while another case here is open, says its case first: `[<case>] logged: …`;
-  a refused `case use` says where the hand stays. A subagent shares its parent's session — and so its hand: el
+  a refused `case use` says where the hand stays. A write through the hand from inside ANOTHER case's folder (you `cd`
+  into the parent, the hand is on its child — both have a 1.4.1) is refused: el does not guess which you meant, and
+  names both cases — `el --case <name>` before the same call, or `el case use` for the next writes (feedback
+  2026-12-07); the check comes before the command, so a refusal of its own never speaks for the wrong case. A subagent shares its parent's session — and so its hand: el
   cannot tell them apart (Claude Code names a subagent to hook scripts only). `case new` or `spawn` that takes the
   hand from another open case says so with the way back; a subagent that opens a case for its own work gives the
   hand back (`el case use <the parent's>`) and names its case on each call (`el --case <its> …`). One agent works one case at a time. In a tree the entry names the other open cases by their top: a parent
@@ -1013,7 +1022,10 @@ records the verdict.
   its numbers, the condition for returning to each as the source states it (none stated: «not stated», never
   supplied), the final status, the bars — and only then to compare; the
   sources' experiments are read, not re-run; the verdict carries both counts («sources: N closed paths · document: M ·
-  missing: …»). Rereading checks what is in a document; what it lost shows only when derived again.
+  missing: …»). Rereading checks what is in a document; what it lost shows only when derived again. And «missing»
+  is bounded by the question (feedback 2026-12-07: one item returned six times for source details the document did
+  not repeat): a detail left out is a return only when it makes a statement false or changes a path, its return
+  condition or the status.
 - a spot check (the polygon, 2026-10-10: forty-five acceptances said «accepted», a random six re-checked by another
   engine said none could be trusted): `el todo brief N.A-N.B --sample K` — el picks K done items at random, writes the
   pick in the journal and prints the brief for them; the doer cannot choose them, and the same sample is printed again
@@ -1084,7 +1096,7 @@ records the verdict.
   if the file changed since, `accept` refuses — you would sign bytes the doer never claimed; a verdict holds only for
   the version it was given for, so after the doer records the new one, you check it again — and names the moves:
   the doer records this version (`el todo done N.M file:<path> "…"`, the acceptance starts over), or moves the proof to
-  a copy kept of the version claimed (`el todo done N.M file:<the copy>`), or you return it (`el todo reopen N.M --by
+  a copy kept of the version claimed, inside the case (`el todo done N.M file:<the copy>`), or you return it (`el todo reopen N.M --by
   <you> "…"`). A change after your acceptance is said on entry and holds the phase close.
 - the tally rises with the work (feedback 2026-09-29: sixteen items accepted on one blanket word read ✓ everywhere above
   the item): one count, by kind — `3 of 4 done accepted — another session 2 · the owner's word 1 · re-ran 2 of 4 run

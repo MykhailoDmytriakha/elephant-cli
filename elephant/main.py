@@ -1033,10 +1033,14 @@ def _run(argv=None) -> int:
                 out = commands.case_list(root, everything=args.all)
             elif args.action == "rename":  # the name follows the work, on the owner's word (a report, 2026-12-04)
                 target = store.hand(root, args.case)
+                if not (args.case or os.environ.get("EL_CASE")):
+                    _stood_elsewhere(root, target)  # before the folder moves (Codex acceptance, 2026-12-09)
                 out = commands.case_rename(root, target, args.name or "", args.by, args.said or "")
             elif args.action in ("cancel", "reopen"):
                 target = store.hand(root, args.case)
                 act = commands.case_cancel if args.action == "cancel" else commands.case_reopen
+                if not (args.case or os.environ.get("EL_CASE")):
+                    _stood_elsewhere(root, target, reopen=args.action == "reopen")  # before the command acts
                 out = act(root, target, args.name or "")
                 if not (args.case or os.environ.get("EL_CASE")):
                     tag = _name_the_case(out, root, target)  # a write through the hand, like any other (Codex, 2026-11-07)
@@ -1060,6 +1064,12 @@ def _run(argv=None) -> int:
         else:
             case = store.hand(root, args.case, look=args.cmd in (None, "status")  # a bare `el log` reads like the entry:
                               or (args.cmd == "log" and args.type is None))  # a closed case's journal too (Codex)
+            if not (args.case or os.environ.get("EL_CASE")) and _a_write(args, False) and not (
+                    args.cmd == "log" and args.type is None) and not (args.cmd == "readme" and args.action in (None, "show")
+                                                                       and args.file is None):
+                # before the command runs: a refusal it prints (a `cp` into the case) must not lead into the wrong case
+                # (Codex, round 2); a bare `el readme` is a write only when text is piped — said after it, below
+                _stood_elsewhere(root, case, piped=args.cmd == "readme" and args.action is None and args.file == "-")
             if args.cmd is None or args.cmd == "status":
                 out = commands.entry(root, case)
             elif args.cmd == "log" and args.type is None:  # bare: the journal's newest entries, as a bare `el todo` the plan
@@ -1200,6 +1210,8 @@ def _run(argv=None) -> int:
                     # nothing to write is not a broken README (feedback 2026-09-22: «F1 · sections … got none» read
                     # as damage): the bare call shows the README and the ways to write it
                     shown = not (text.strip() or args.file is not None)
+                    if not shown and args.file is None and not (args.case or os.environ.get("EL_CASE")):
+                        _stood_elsewhere(root, case, piped=True)  # the text is in: a write, asked before it (Codex, round 7)
                     out = commands.readme_show(case, root) if shown else commands.readme(case, text)
             elif args.cmd == "order":
                 out = commands.order_cmd(root, case, args.adopt)
@@ -1214,6 +1226,7 @@ def _run(argv=None) -> int:
             elif args.cmd == "spawn":
                 out = commands.spawn(root, case, args.name, args.goal)
                 if not (args.case or os.environ.get("EL_CASE")):
+                    _stood_elsewhere(root, case)
                     tag = _name_the_case(out, root, case)  # its first line is the parent's journal; the child is named below it
                 child = getattr(out, "child", None)  # spawn holds the child it opened: its write, not the parent's
                 if child is not None:
@@ -1235,6 +1248,10 @@ def _run(argv=None) -> int:
                 # before the session's marks below, which say «this session wrote here» (round 12)
                 raise store.LAST_DENIED
             if wrote:
+                if not (getattr(args, "case", None) or os.environ.get("EL_CASE")) and _a_write(args, shown):
+                    # before the hand is held: a refusal puts every byte back; a brief that draws a sample writes its
+                    # pick to the journal, so it is a write here too (Codex acceptance, 2026-12-09)
+                    _stood_elsewhere(root, case, piped=args.cmd == "readme" and args.action is None and args.file in (None, "-"))
                 if not (getattr(args, "case", None) or os.environ.get("EL_CASE")):
                     store.hold(root, case)  # the case this session last wrote to stays its hand (spawn holds the child)
                     if not shown and not _looks(args):
@@ -1339,6 +1356,50 @@ def _is_command(words: str) -> bool:
         return True
     except (SystemExit, Exception):  # el's parser refuses with StoreError: not a command line
         return False
+
+
+def _stood_in(root: Path) -> Optional[Path]:
+    """The case whose folder the shell stands in: the deepest case under .cases/ that holds the cwd — None outside them.
+    Root mode's project case holds the whole project, so standing in it says nothing."""
+    try:
+        here, base = Path.cwd().resolve(), root.resolve()
+        here.relative_to(base)
+    except (OSError, ValueError):
+        return None
+    best: Optional[Tuple[Path, Path]] = None
+    for c in store.all_cases(root):
+        try:
+            cr = c.resolve()
+            cr.relative_to(base)
+        except (OSError, ValueError):
+            continue
+        if (here == cr or cr in here.parents) and (best is None or len(cr.parts) > len(best[1].parts)):
+            best = (c, cr)
+    return best[0] if best else None
+
+
+def _stood_elsewhere(root: Path, case: Path, piped: bool = False, reopen: bool = False):
+    """A write through the hand from inside another case's folder: two things the agent did point two ways — it took one
+    case in hand, and it stands in another — and el does not guess which one it meant (feedback 2026-12-07: `el case use
+    <nested>`, then `cd .cases/<parent>`, then `el todo note 1.4.1 …` — the note went into the nested case, under its own
+    1.4.1, and the tag on the first line went unread; only the next command showed it). Refused before the hand is held:
+    the run puts back what the command wrote, and the three doors run as printed."""
+    stood = _stood_in(root)
+    if stood is None or stood.resolve() == case.resolve():
+        return
+    # the doors are named, not rebuilt: whether a call runs in a case is that case's rule (closed, a closed parent, a
+    # reopen of an open case, a log a closed case still takes) — a rebuilt retry met each of them in turn (Codex
+    # acceptance, rounds 2–6); `case use` is printed whole only where it runs: the hand holds open cases
+    here, hand = commands._word(store.case_arg(stood, root)), commands._word(store.case_arg(case, root))
+    pipe = " with the same text piped in" if piped else ""  # stdin cannot ride in a command (Codex, round 3)
+    doors = [f"name the case for this call — the one you stand in: el --case {here} <the same call>{pipe} · the one in "
+             f"hand: el --case {hand} <the same call>{pipe}"]
+    if store.is_open(stood):
+        doors.append(f"or take the one you stand in for every next write: el case use {here}")
+    else:
+        doors.append(f"{here} is closed — what it takes now is its own rule (el help cases)")
+    raise StoreError(f"you stand in the folder of the case {here}, and this write goes to the case in hand, {hand} — el does "
+                     f"not guess which one you meant: nothing was written", 4, recovery=" · ".join(doors))
 
 
 def _name_the_case(out, root: Path, case: Path) -> str:

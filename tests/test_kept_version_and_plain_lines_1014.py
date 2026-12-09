@@ -91,9 +91,9 @@ class KeptVersionCopy(Base):
         code, _, err = run("todo", "accept", "1.1", "--by", "subagent", "Read it")
         os.environ["EL_SESSION"] = DOER
         self.assertEqual(code, 4)
-        self.assertIn("the doer kept a copy of the version claimed? el todo done 1.1 file:<the copy>", err)
+        self.assertIn("the doer kept a copy of the version claimed inside the case? el todo done 1.1 file:<the copy>", err)
         _, out, _ = run("todo", "brief", "1.1")
-        self.assertIn("the doer kept a copy of the version claimed? el todo done 1.1 file:<the copy>", out)
+        self.assertIn("the doer kept a copy of the version claimed inside the case? el todo done 1.1 file:<the copy>", out)
 
     def test_a_copy_whose_name_has_a_space_is_printed_quoted_and_works(self):  # Codex, 2026-10-14: printed bare → exit 3
         (self.case() / "docs/note.v1.txt").rename(self.case() / "docs/note kept.txt")
@@ -110,7 +110,7 @@ class KeptVersionCopy(Base):
         (self.case() / "docs/kept.txt").symlink_to(saved)
         _, out, _ = run("order")
         self.assertNotIn("is kept in docs/kept.txt", out)
-        self.assertIn("kept a copy of the version done against? el todo done 1.1 file:<the copy>", out)
+        self.assertIn("kept a copy of the version done against inside the case? el todo done 1.1 file:<the copy>", out)
 
     def test_ninth_round_edges(self):  # Codex, 2026-10-14: `file:` strips a leading space and expands `~` — at the case root
         self.write("Root A.\n", "rootnote.txt")
@@ -147,7 +147,7 @@ class KeptVersionCopy(Base):
     def test_without_a_copy_beside_it_the_door_is_named_in_words(self):
         (self.case() / "docs/note.v1.txt").unlink()
         _, out, _ = run("order")
-        self.assertIn("kept a copy of the version done against? el todo done 1.1 file:<the copy>", out)
+        self.assertIn("kept a copy of the version done against inside the case? el todo done 1.1 file:<the copy>", out)
         self.assertNotIn("is kept in", out)
 
 
@@ -263,7 +263,7 @@ class GoneProof(Base):
         code, err = self.accept()
         self.assertEqual(code, 4)
         self.assertNotIn("el relink", err)
-        self.assertIn("the doer kept a copy of the version claimed? el todo done 1.1 file:<the copy>", err)
+        self.assertIn("the doer kept a copy of the version claimed inside the case? el todo done 1.1 file:<the copy>", err)
 
     def test_done_on_the_copy_opens_the_gate(self):
         code, _, err = run("todo", "done", "1.1", "file:docs/kept.txt", "Note written")

@@ -58,7 +58,7 @@ class ADocumentIsDerivedFirst(Base):
         run("todo", "done", "1.1", "file:docs/digest.md", "run:make test → 12 OK", "summed up")
         out = self.brief("1.1")
         self.assertIn("BEFORE you open it, open its sources", out)
-        self.assertIn("5. The other proofs: open every file, re-run every run you safely can", out)
+        self.assertIn("6. The other proofs: open every file, re-run every run you safely can", out)
         self.assertIn('--run "make test → <what came out now>"', out)
 
 
