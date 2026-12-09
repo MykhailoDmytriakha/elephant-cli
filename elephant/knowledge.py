@@ -16,11 +16,15 @@ EXEMPLAR = """a well-led item looks like this — pockets in the owner's words, 
 # The owner's word, 2026-09-25: a strong push is not a long one — why, the rhythm in three moments, one IMPORTANT line.
 # The owner's word, 2026-10-06: the report reflex — el cannot see its own defect, so it cannot say so in the moment; the
 # agent that hits the wall is the only sensor, and the permission to report unasked is given here, before el speaks.
+# The owner's word, 2026-12-09: he names places by voice («look in howto», «in people», «someday») before el runs —
+# el never hears him, so the words that map to .cases/ · people · .howto/ · .someday/ live here.
 ONBOARDING_BLOCK = """## Elephant — память работы в `.cases/`
 
 Ты начинаешь без памяти, и следующий агент начнёт так же — у него будет только `el`. Чего нет в `el` — сделанного, решений, причин, — для него не существует. Форму держит `el`: порядок, отказы, подсказки; содержание — ты.
 
 **Начало — `el`.** Первая строка `thread:` — цель → фаза → пункт → шаг. Перескажи владельцу не его словами: что из этого следует, чего он не сказал (помечай «вывожу»), что спросишь. Его же слова в ответ — эхо, а не понимание.
+
+**Места — словами владельца.** Он говорит голосом и коротко; слово о месте — адрес, в любом написании распознавания: «el cases», «дела» — `.cases/` (начни с `el`, все дела — `el case list`) · «people», «люди» — `.cases/people/`, карточка на человека (`el help people`) · «howto», «как это делается» — `.howto/`, рецепт задачи · «someday», «идеи на потом» — `.someday/` (`el someday`). «Посмотри в howto, как это делается» — открой рецепт и иди по нему, не придумывай заново.
 
 **Работа — пункт за пунктом.** **IMPORTANT: закончил пункт — сразу `el todo done N.M <вид> "что вышло"`, не в конце сессии** (вид — `file:путь` · `ref:след` · `run:"команда → исход"` · `owner`). Решение — `el log DECISION "что · вместо чего · почему"`. `.howto/` — что здесь уже умеют, по рецепту на задачу: берёшься за задачу — открой её рецепт, упёрся — `grep -ril "<слова ошибки>" .howto/`; решил новое — `el log PROBLEM` и рецепт `.howto/<глагол>.md` с первой строкой `when: <слова беды>`, чтобы следующий не решал заново. Не для этой фазы — `el todo add later "…"`.
 
@@ -1109,8 +1113,10 @@ An agent starts with no memory; what it reads first is its instruction file — 
 Cursor, Copilot and most others), GEMINI.md. The Elephant block there is the push: why (you have no memory, the next agent
 is you), the rhythm in three moments (start with `el` and retell with surplus · tick each item at once · end with `el`),
 one IMPORTANT line, and the report reflex — el let you down → `el feedback` at once, unasked (the owner's word,
-2026-10-06: el cannot see its own defect, so the habit is needed before el speaks). The rest el says itself, in the
-moment: `thread:`, Order, `hint:`.
+2026-10-06: el cannot see its own defect, so the habit is needed before el speaks), and the owner's place words — «el
+cases», «people», «howto», «someday» are addresses: .cases/ · .cases/people/ · .howto/ · .someday/ (the owner's word,
+2026-12-09: he says them by voice before el runs, and el never hears him). The rest el says itself, in the moment:
+`thread:`, Order, `hint:`.
 - `el onboarding` — where the block is, it is refreshed there; where it is nowhere, el picks the file the running agent
   reads (CLAUDE.md under Claude Code, else an instruction file that exists, else AGENTS.md) and adds the block at the end.
   Your own text is never touched; a link (CLAUDE.md → AGENTS.md) is one file. It writes into a project only — the
