@@ -350,7 +350,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("todo", help="add · done · edit · move · drop · hold · resume items — N.M is an item's number for life: drop and move never renumber", allow_abbrev=False)
     s.add_argument("action", nargs="?", choices=["add", "done", "edit", "move", "drop", "hold", "resume", "reopen", "cancel", "due", "after", "why", "note", "expect", "fact", "show",
-                                      "accept", "brief"])
+                                      "accept", "brief", "fold"])
     s.add_argument("ref", nargs="?", help="phase number for add (N) — or an item (N.M) to add a sub-item N.M.K under it (F25); item for the rest (N.M or N.M.K); done/reopen/cancel also take a range N.A-N.B (N.M.A-N.M.B) or a list \"N.A, N.B\"; Later lines a list \"L1, L2\" (cancel)")
     s.add_argument("text", nargs="*", default=[], help="text for add/edit (may end with `— due: YYYY-MM-DD`); for move: N.K (before K), `last`, or a phase number K; for done: the KIND of evidence, then what came out — file:<path> · ref:<trace> · run:\"<command → outcome>\" · owner (el help evidence); for cancel/reopen: why; for due: YYYY-MM-DD or none; for after: \"N.M, N.K, case\" or none")
     s.add_argument("--before", help="add only: put the new item before N.K (a sub-item: before N.M.J) instead of at the end (numbers never change, positions do)")
@@ -1132,6 +1132,8 @@ def _run(argv=None) -> int:
                 out = commands.log(case, args.type, args.text, args.phase, typed=True, corrects=args.corrects)
             elif args.cmd == "todo" and args.action is None:  # bare: the plan, as a bare `el readme` shows the README
                 out = commands.todo_show_all(case)
+            elif args.cmd == "todo" and args.action == "fold":  # bare: every running phase
+                out = commands.todo_fold(case, args.ref)
             elif args.cmd == "todo" and args.ref is None:
                 raise StoreError(usage_error("el todo", "the following arguments are required: ref"), 2,
                                  recovery=usage_recovery("el todo"))

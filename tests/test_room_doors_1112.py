@@ -22,7 +22,7 @@ NOTE_DOOR = re.compile(r"(el (?:todo|phase) note \S+) --edit 1 \"\[name\]\(docs/
 
 class RoomDoors(Base):
     def _full(self, head: str, notes_at: str, n: int):
-        """Phase 1 open, `head` lines first (the node that holds `n` notes), then items with a why each — 200 lines."""
+        """Phase 1 open, `head` lines first (the node that holds `n` notes), then items with a why each — up to the limit."""
         self.ok("phase", "open", "1", "Work", "--goal", "w")
         body, _ = stamp.split(self.read("TODO.md"))
         lines = body.rstrip("\n").split("\n")
@@ -37,11 +37,11 @@ class RoomDoors(Base):
         body = "\n".join(lines) + "\n" + head
         own = lambda: grammar.todo_lines(f"{body}{later}".rstrip("\n").split("\n"))[0]
         m = 2
-        while own() < 200:
-            body += f"  - [ ] 1.{m} item {m}\n" if own() == 199 else f"  - [ ] 1.{m} item {m}\n    - why: why {m}\n"
+        while own() < grammar.TODO_MAX_LINES:
+            body += f"  - [ ] 1.{m} item {m}\n" if own() == grammar.TODO_MAX_LINES - 1 else f"  - [ ] 1.{m} item {m}\n    - why: why {m}\n"
             m += 1
         store.write(self.case(), "TODO.md", body + later)
-        self.assertEqual(grammar.todo_lines(stamp.split(self.read("TODO.md"))[0].rstrip("\n").split("\n"))[0], 200)
+        self.assertEqual(grammar.todo_lines(stamp.split(self.read("TODO.md"))[0].rstrip("\n").split("\n"))[0], grammar.TODO_MAX_LINES)
 
     def refused(self, *argv):
         code, _, err = run(*argv)
@@ -118,7 +118,9 @@ class RoomDoors(Base):
     def test_the_re_run_question_names_the_same_doors(self):
         self._full("  - [ ] 1.1 set up the bench\n", "    - ", 6)
         out, _ = self.ok("todo", "done", "1.2", "run:make test → OK", "the second is done")
-        self.assertIn("TODO holds 200 of 200 lines of your text: make room first — 1.1 holds the most notes", out)
+        self.assertIn("TODO holds 300 of 300 lines of your text: make room first — 1 finished item(s) hold 1 lines of why, notes and expect "
+                      "— el todo fold", out)
+        self.assertIn(" · 1.1 holds the most notes", out)
 
 
 if __name__ == "__main__":

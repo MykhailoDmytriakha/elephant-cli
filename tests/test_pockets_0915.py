@@ -114,7 +114,7 @@ class WhyAndNotes(Base):
         items = "".join(f"  - [x] 1.{m} item {m}\n    - result: ok\n      - owner\n" for m in range(1, 66))  # 65 items = 195 lines
         r = grammar.parse_todo(head + items)
         self.assertTrue(r.ok, [str(f) for f in r.errors])  # 3 + 65 own lines, 130 rendered
-        many = "".join(f"  - [ ] 1.{m} item {m}\n    - why: w\n    - note: n\n" for m in range(1, 70))  # 3 + 207 own lines
+        many = "".join(f"  - [ ] 1.{m} item {m}\n    - why: w\n    - note: n\n" for m in range(1, 103))  # 3 + 306 own lines
         r = grammar.parse_todo(head + many)
         self.assertTrue(any(f.rule == "F4" and "of your text" in f.message for f in r.errors), "why/note are the agent's lines and count")
 

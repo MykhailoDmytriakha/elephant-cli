@@ -60,10 +60,10 @@ class LineLimit(Base):
         r = grammar.parse_todo("\n".join(body) + "\n")
         self.assertTrue(r.ok, r.errors)
         self.assertEqual(len(body), 113)
-        body += [f"  - [ ] 26.{k} step {k}" for k in range(18, 110)]
+        body += [f"  - [ ] 26.{k} step {k}" for k in range(18, 210)]
         r = grammar.parse_todo("\n".join(body) + "\n")
         self.assertIn("F4", {e.rule for e in r.errors})
-        self.assertIn("limit 200", " ".join(e.message for e in r.errors))
+        self.assertIn("limit 300", " ".join(e.message for e in r.errors))
 
 
 class OpenAfterCancelled(Base):

@@ -169,13 +169,16 @@ def _sub_tally(it: grammar.Item) -> str:
     return grammar.TALLY_SUFFIX + " · ".join(f"{v} {k}" for k, v in n.items() if v)
 
 
-def _item_block(it: grammar.Item, two_hands: bool = False, depth: int = 0, brief_subs: bool = False) -> List[str]:
+def _item_block(it: grammar.Item, two_hands: bool = False, depth: int = 0, brief_subs: bool = False,
+                in_todo: bool = False) -> List[str]:
     """The item as TODO renders it (F4 · F20 · F22): its line with the suffixes el keeps outside the F13
     count (after · due · hold), then the pockets in one fixed order — `why:` · `note:`… · `result:` with
     one proof line under it per kind (file · ref · run · owner). A done item without result words (ticked
     before 1.10.0, or a child case at its parent) lists its proof lines directly under the item. Written
     by el, read by the owner: the tick, the words and the proof are three lines, not one (the owner's
-    word, 2026-09-15 — «результат в одну строку неудобно»)."""
+    word, 2026-09-15 — «результат в одну строку неудобно»). `in_todo`: a folded item's why, notes and expect stand in
+    the phase file (`_write_folds`), so TODO does not repeat them."""
+    folded = in_todo and it.folded
     # F23: in a case that asks two hands a done item owes its acceptance — `[/]` until a second hand accepts it, then `[x]`
     mark = (("/" if two_hands and not it.accepted else "x") if it.done else "-" if it.cancelled
             else ("~" if it.held else " "))
@@ -185,10 +188,10 @@ def _item_block(it: grammar.Item, two_hands: bool = False, depth: int = 0, brief
               + (f"{grammar.CANCELLED_SUFFIX}{it.cancel_reason}" if it.cancelled else "") + _sub_tally(it))
     pad = "  " * depth  # F25: a sub-item and its pockets sit one level deeper than an item's
     lines = [f"{pad}  - [{mark}] {it.ref} {it.text}{suffix}"]
-    if it.why:
+    if it.why and not folded:
         lines.append(f"{pad}    - why: {it.why}")
-    lines += [f"{pad}    - note: {n}" for n in it.notes]
-    if it.expect:
+    lines += [f"{pad}    - note: {n}" for n in it.notes] if not folded else []
+    if it.expect and not folded:
         lines.append(f"{pad}    - expect: {it.expect}")
     if it.done and (it.result or it.evidence):
         deeper = "      " if it.result else "    "
@@ -205,11 +208,11 @@ def _item_block(it: grammar.Item, two_hands: bool = False, depth: int = 0, brief
     # F25: the answer first, then how it was reached — the sub-items in the order they were taken, ended ones kept
     for s in it.subs:
         if brief_subs and s.ended:  # the entry: an ended sub-item is its line and what it established
-            lines.append(_item_block(s, two_hands, depth + 1)[0])
+            lines.append(_item_block(s, two_hands, depth + 1, in_todo=in_todo)[0])
             if s.fact:
                 lines.append(f"{pad}      - fact: {s.fact}")
         else:
-            lines += _item_block(s, two_hands, depth + 1)
+            lines += _item_block(s, two_hands, depth + 1, in_todo=in_todo)
     return lines
 
 
@@ -226,7 +229,7 @@ def render_todo(todo: grammar.Todo, two_hands: bool = False, root_mode: bool = F
         # owner's word, 2026-10-12, on a live report: held items were drawn last, the file kept the drawn order, and a
         # resumed 5.1 stayed after 5.3 for good)
         for it in p.items:
-            out += _item_block(it, two_hands and not p.done)  # a closed phase is history: the rule has no force there
+            out += _item_block(it, two_hands and not p.done, in_todo=True)  # a closed phase is history: the rule has no force there
         for w in p.waits:
             out.append(f"  - waits: {_case_link(w, root_mode)}")
     out += _later_section(todo)
@@ -322,9 +325,252 @@ def _write_todo(case: Path, todo: grammar.Todo):
     stamp door."""
     _derive_todo(case, todo)
     settled = _settle_waits(case, todo)
+    _write_folds(case, todo)
     report = store.write(case, "TODO.md", render_todo(todo, _case_two_hands(case), _is_project(case)))
     report.warnings.extend(settled)
     return report
+
+
+FOLDED_HEAD = "## Accepted items"
+FOLDED_ITEM_RE = re.compile(r"- (\d+\.\d+(?:\.\d+)?) [✓✗] .*")
+FOLDED_POCKET_RE = re.compile(r"  - (why|note|expect): (.+)")
+
+
+def _in_code(lines: List[str]) -> set:
+    """The lines a fenced block holds: a heading there is the agent's example, not a heading (Codex, 77.2 r3: a fenced
+    `## Accepted items` in Notes was taken for el's, and the close dropped its words)."""
+    text, at, held = "\n".join(lines), 0, set()
+    spans = [(m.start(), m.end()) for m in order.CODE_RE.finditer(text) if "\n" in m.group(0)]
+    for i, ln in enumerate(lines):
+        if any(a <= at < b for a, b in spans):
+            held.add(i)
+        at += len(ln) + 1
+    return held
+
+
+def _folds_of(lines: List[str]) -> Tuple[int, int, Dict[str, List[str]], List[str]]:
+    """The `## Accepted items` of a phase file: (its first line, the line after its last, {item: its line and its pocket
+    lines}, the lines in it that are not el's). (-1, -1, {}, []) when the file has none."""
+    if not any(ln.rstrip() == FOLDED_HEAD for ln in lines):
+        return -1, -1, {}, []
+    code = _in_code(lines)
+    a = next((i for i, ln in enumerate(lines) if ln.rstrip() == FOLDED_HEAD and i not in code), -1)
+    if a < 0:
+        return -1, -1, {}, []
+    b = next((i for i in range(a + 1, len(lines)) if lines[i].startswith("## ") and i not in code), len(lines))
+    items: Dict[str, List[str]] = {}
+    other, ref = [], None
+    for i in range(a + 1, b):
+        ln = lines[i]
+        m = FOLDED_ITEM_RE.fullmatch(ln) if i not in code else None
+        if m:
+            ref = m.group(1)
+            items.setdefault(ref, [ln])
+        elif ref and i not in code and FOLDED_POCKET_RE.fullmatch(ln):
+            items[ref].append(ln)
+        elif ln.strip() or other:
+            other.append(ln)
+            ref = None
+    while other and not other[-1].strip():
+        other.pop()
+    return a, b, items, other
+
+
+def _put_folds(lines: List[str], block: List[str], known) -> List[str]:
+    """The phase file's lines with `block` as its `## Accepted items` — in the old one's place, or before the first section,
+    so that what the agent appends at the end stays its own. `known`: the items el read from it, which `block` now holds or
+    another place does; an entry of any other item, and every line that is not el's, stays as written."""
+    a, b, items, other = _folds_of(lines)
+    if a < 0:
+        if not block:
+            return lines
+        code = _in_code(lines)
+        a = b = next((i for i, ln in enumerate(lines) if i > 2 and ln.startswith("## ") and i not in code), len(lines))
+    stay = [ln for ref, entry in items.items() if ref not in known for ln in entry]
+    put = ([FOLDED_HEAD, *stay, *block, ""] if block or stay else []) + ([*other, ""] if other else [])
+    head = lines[:a]
+    if put and head and head[-1].strip():
+        head = head + [""]
+    return head + put + lines[b:]
+
+
+def _read_folds(case: Path, p: grammar.Phase) -> Dict[str, List[str]]:
+    pf = _phase_file(case, p.n, p.name)
+    try:
+        return _folds_of(_split_ends(store.read_doc(pf))[0])[2] if not p.done and pf.is_file() else {}
+    except OSError:
+        return {}
+
+
+def _unfold(case: Path, todo: grammar.Todo) -> grammar.Todo:
+    """The why, notes and expect of the folded items, read back from the files of the running phases: every command sees an
+    item whole, wherever its pockets stand. A pocket TODO holds itself is kept beside them."""
+    todo.unfolded = {}
+    for p in todo.phases:
+        kept = _read_folds(case, p)
+        for it in grammar.flat(p.items):
+            it.kept = bool(it.accepted) and it.ref not in kept and bool(it.why or it.notes or it.expect)
+        nodes = {it.ref: it for it in grammar.flat(p.items, cancelled=True)} if kept else {}
+        todo.unfolded[p.n] = [ref for ref in kept if ref in nodes]
+        pf = _phase_file(case, p.n, p.name)
+        for ref in todo.unfolded[p.n]:
+            it, notes = nodes[ref], []
+            for ln in kept[ref][1:]:
+                kind, val = FOLDED_POCKET_RE.fullmatch(ln).groups()
+                val = _out_of_phase_file(case, pf, val)
+                if kind == "note":
+                    notes.append(val)
+                elif not getattr(it, kind):
+                    setattr(it, kind, val)
+            it.notes = notes + [n for n in it.notes if n not in notes]
+            it.folded = True
+    return todo
+
+
+def _edit_targets(text: str, change) -> str:
+    """`text` with the links whose target `change` gives another form."""
+    return order.edited(text, [(x.start, x.end, new) for x in order.links(text) for new in [change(x.target)] if new != x.target])
+
+
+HERE_IN_TODO = "./../TODO.md"  # a section of TODO as a phase file names it; `./` says the pocket wrote it as `#section`
+
+
+def _sections_by_name(text: str) -> str:
+    """`[Later](#later)`, a section of TODO, by TODO's name — the phase file has no such section (Codex, 77.2 r2)."""
+    return _edit_targets(text, lambda t: re.sub(r"^(<?)(?=#)", rf"\g<1>{HERE_IN_TODO}", t))
+
+
+def _relative(target: str, base: Path) -> bool:
+    t = order.link_parts(target, base)
+    return t is not None and not os.path.isabs(t.path)
+
+
+def _into_phase_file(case: Path, pf: Path, text: str) -> str:
+    """A pocket's words as they stand in phases/: one `../` before each relative link and nothing else, so that they come back
+    letter for letter — `./docs/x.md` stays `./docs/x.md` (Codex, 77.2 r3: rebuilt from the path, it came back without `./`)."""
+    return _sections_by_name(_edit_targets(text, lambda t: re.sub(r"^<?", lambda m: m.group(0) + "../", t, count=1) if _relative(t, case) else t))
+
+
+def _out_of_phase_file(case: Path, pf: Path, text: str) -> str:
+    def back(t: str) -> str:
+        b, rest = ("<", t[1:]) if t.startswith("<") else ("", t)
+        if rest.startswith(HERE_IN_TODO + "#"):
+            return b + rest[len(HERE_IN_TODO):]
+        if not _relative(t, pf.parent):
+            return t
+        return b + (rest[3:] if rest.startswith("../") else f"{pf.parent.name}/{rest}")  # `el mv` may have written it from here
+    return _edit_targets(text, back)
+
+
+def _pockets(it: grammar.Item) -> List[Tuple[str, str]]:
+    """An item's own words beside its line, as (pocket, words) — what a fold carries to the phase file."""
+    return [("why", it.why)] * bool(it.why) + [("note", n) for n in it.notes] + [("expect", it.expect)] * bool(it.expect)
+
+
+def _settle_folds(case: Path, todo: grammar.Todo) -> None:
+    """Which items stand folded in this write. An accepted one of a running phase does, whoever accepted it and whenever its
+    pocket was added — but for one an older el left in TODO (`kept`); a cancelled sub-item goes with its item. One that is
+    open again takes its pockets back as soon as TODO has room for them: a return is never refused over a limit (Codex, 77.2)."""
+    two, back = _case_two_hands(case), []
+    for p in todo.phases:
+        filed = not p.done and _phase_file(case, p.n, p.name).is_file()
+        for it in grammar.flat(p.items, cancelled=True):
+            it.folded = filed and (it.folded or bool(it.done and it.accepted and not it.kept))
+            if it.folded and not (it.cancelled or it.done and (it.accepted or not two)):
+                back.append(it)
+        for it in p.items:
+            for s in it.subs:
+                s.folded = s.folded or bool(it.folded and it not in back and s.cancelled)
+    if back and not todo.making_room:
+        room = grammar.TODO_MAX_LINES - grammar.todo_lines(render_todo(todo, two, _is_project(case)).rstrip("\n").split("\n"))[0]
+        for it in back:
+            n = len(_pockets(it))
+            if n <= room:
+                it.folded, room = False, room - n
+
+
+def _write_folds(case: Path, todo: grammar.Todo) -> None:
+    """The pockets of the folded items into their phases' files, before TODO is written without them. A TODO read without
+    them (`unfolded` None) writes nothing here: what it did not read it does not know."""
+    if todo.unfolded is None:
+        return
+    _settle_folds(case, todo)
+    for p in todo.phases:
+        pf = _phase_file(case, p.n, p.name)
+        nodes = grammar.flat(p.items, cancelled=True)
+        read = todo.unfolded.get(p.n, [])
+        if p.done or not pf.is_file() or not (read or any(it.folded for it in nodes)):
+            continue
+        lines, ends = _split_ends(store.read_doc(pf))
+        block: List[str] = []
+        said = lambda v: _into_phase_file(case, pf, v)
+        for it in nodes:
+            if it.folded and _pockets(it):
+                block += [f"- {it.ref} {'✓' if it.done else '✗'} {said(it.text)}", *(f"  - {k}: {said(v)}" for k, v in _pockets(it))]
+        new = _put_folds(lines, block, read)
+        if new == lines:
+            continue
+        a = next((i for i, (x, y) in enumerate(zip(lines, new)) if x != y), min(len(lines), len(new)))  # the lines before and
+        b = next((i for i, (x, y) in enumerate(zip(lines[a:][::-1], new[a:][::-1])) if x != y), min(len(lines), len(new)) - a)
+        nl = next((e for e in ends if e), "\n")  # after the change keep the end each had
+        kept_ends = ends[:a] + [nl] * (len(new) - a - b) + ends[len(ends) - b:]
+        store.write_file(pf, "".join(ln + (e or nl if i < len(new) - 1 else "") for i, (ln, e) in enumerate(zip(new, kept_ends))))
+
+
+def _home_of(case: Path, phase: grammar.Phase, items: List[grammar.Item]) -> str:
+    """Where a pocket just written stands — TODO, or the phase file of a folded item — as a receipt names it."""
+    at = f"phases/{_phase_file(case, phase.n, phase.name).name} ({FOLDED_HEAD[3:]})"
+    return " · ".join(dict.fromkeys(at if it.folded else "TODO.md" for it in items))
+
+
+def _say_folded(case: Path, phase: grammar.Phase, items: List[grammar.Item], out: Outcome) -> None:
+    gone = [it for it in items if it.folded and _pockets(it)]
+    if gone:
+        out.say(f"  why, notes and expect of {_refs(phase, gone)} → {_home_of(case, phase, gone)}: TODO keeps the line, the result "
+                f"and the fact · whole: el todo show {gone[0].ref}")
+
+
+def todo_fold(case: Path, ref: Optional[str] = None) -> Outcome:
+    """`el todo fold [N | N.M]` — the finished items of the running phases give their why, notes and expect to the phase file;
+    TODO keeps the line, the result, the fact and the signatures. An item accepted from 1.96.0 on folds by itself; this is
+    the door for the ones accepted before — an old record is not rewritten unasked (P15). Feedback 2026-12-17: 202 lines of a
+    live TODO, 57 of them pockets of accepted items, and a new item refused 20 times in one session."""
+    out = Outcome()
+    todo = _todo(case, out)
+    two = _case_two_hands(case)
+    if ref is None:
+        picked = [(p, grammar.flat(p.items, cancelled=True)) for p in todo.phases]
+    elif re.fullmatch(r"[Pp]?\d+", ref.strip()):
+        n = int(ref.strip().lstrip("Pp"))
+        if todo.phase(n) is None:
+            raise StoreError(f"no phase {n} in TODO.md", 4)
+        picked = [(todo.phase(n), grammar.flat(todo.phase(n).items, cancelled=True))]
+    else:
+        phase, items = _select_items(todo, ref, case)
+        open_ = [it for it in items if not it.ended or (two and it.done and not it.accepted)]
+        if open_:
+            raise StoreError(f"{_refs(phase, open_)} not finished — an item folds once it is done"
+                             f"{' and accepted' if two else ''}; its why and notes are what the work reads", 4)
+        picked = [(phase, items + [s for it in items for s in it.subs if s.cancelled])]
+    n = lines = 0
+    files = []
+    for p, items in picked:
+        if p.done or not _phase_file(case, p.n, p.name).is_file():
+            continue
+        new = [it for it in items if (it.cancelled or it.done and (it.accepted or not two)) and not it.folded and _pockets(it)]
+        for it in new:
+            it.folded, it.kept = True, False
+        n, lines = n + len(new), lines + sum(len(_pockets(it)) for it in new)
+        files += [f"phases/{_phase_file(case, p.n, p.name).name}"] if new else []
+    if not n:
+        out.say("nothing to fold: no finished item of a running phase holds a why, a note or an expect in TODO")
+        return out
+    todo.making_room = True
+    out.absorb(_write_todo(case, todo))
+    own = grammar.todo_lines(_todo_text_lines(case))[0]
+    out.say(f"folded: {n} item(s) — their why, notes and expect → {', '.join(files)} ({FOLDED_HEAD[3:]}) · TODO freed of {lines} line(s): "
+            f"{own} of {grammar.TODO_MAX_LINES} · one item whole: el todo show N.M · reopened, it takes them back")
+    return out
 
 
 def _case_two_hands(case: Path) -> bool:
@@ -354,7 +600,7 @@ def _todo(case: Path, out: Optional[Outcome] = None) -> grammar.Todo:
     todo = grammar.parse_todo(body)
     if todo.errors:
         raise _unparsable(case, "TODO.md")
-    return todo
+    return _unfold(case, todo)
 
 
 # ---- README helpers -----------------------------------------------------------------------------
@@ -2955,7 +3201,7 @@ def _rerun_question(proofs: List[Tuple[str, str]], items: List[grammar.Item], ca
         # over a TODO at 200 lines of the agent's text, and six notes were refused)
         return [f"a fresh hand re-runs it from the brief alone — what the command does not say (the folder, a setting, the "
                 f"input, a login) belongs in a `{RERUN_NOTE}` note the brief carries, and TODO holds {own} of "
-                f"{grammar.TODO_MAX_LINES} lines of your text: make room first — {grammar.make_room(_todo_text_lines(case))} "
+                f"{grammar.TODO_MAX_LINES} lines of your text: make room first — {grammar.make_room(_todo_text_lines(case), hands=_case_two_hands(case))} "
                 f"— then el todo note {bare[0]} '{RERUN_NOTE} …'"]
     return [f"a fresh hand re-runs it from the brief alone — does it need what the command does not say (the folder, a "
             f"setting, the input, a login)? el todo note {', '.join(bare)} '{RERUN_NOTE} …' — one line, "
@@ -3107,6 +3353,7 @@ def todo_done(case: Path, ref: str, tokens: List[str], outcome: str = "", fact: 
         raise
     out.lines += log(case, "RESULT", event, f"p{phase.n}", trailer=f"session: {sid}" if sid else "").lines
     out.say(*_sign_ask(case))
+    _say_folded(case, phase, said_once, out)
     for it in fresh:
         left = [f"{r} ({st})" for r, st in blocking.get(f"{it.ref}", []) if r not in done_now]  # each by its state: gone is not open
         if left:
@@ -4593,10 +4840,10 @@ def todo_expect(case: Path, ref: str, text: str) -> Outcome:
     slots = grammar.expected_kinds(item.expect)
     if item.expect:
         named = " · ".join(k for k, _ in slots) or "no proof placeholders — add [file: …] [run: …] [owner] so done can check"
-        out.say(f"expect {ref}: «{item.expect}»" + (f" (was: «{old}»)" if old else "") + f" → TODO.md · proofs promised: {named}")
+        out.say(f"expect {ref}: «{item.expect}»" + (f" (was: «{old}»)" if old else "") + f" → {_home_of(case, phase, [item])} · proofs promised: {named}")
         hints.attach(out, "todo_expect", item=item, phase=phase, case=case)
     else:
-        out.say(f"expect {ref} removed" + (f" (was: «{old}»)" if old else " — there was none") + " → TODO.md")
+        out.say(f"expect {ref} removed" + (f" (was: «{old}»)" if old else " — there was none") + f" → {_home_of(case, phase, [item])}")
     return out
 
 
@@ -5059,9 +5306,9 @@ def todo_why(case: Path, ref: str, text: str) -> Outcome:
     item.why = _pocket_text("why", text, ref) if text else ""
     out.absorb(_write_todo(case, todo))
     if item.why:
-        out.say(f"why {ref}: «{item.why}»" + (f" (was: «{old}»)" if old else "") + " → TODO.md")
+        out.say(f"why {ref}: «{item.why}»" + (f" (was: «{old}»)" if old else "") + f" → {_home_of(case, phase, [item])}")
     else:
-        out.say(f"why {ref} removed" + (f" (was: «{old}»)" if old else " — there was none") + " → TODO.md")
+        out.say(f"why {ref} removed" + (f" (was: «{old}»)" if old else " — there was none") + f" → {_home_of(case, phase, [item])}")
     _remind_link(case, ref, _item_context(item), out)
     return out
 
@@ -5083,12 +5330,12 @@ def todo_note(case: Path, ref: str, text: str, edit: Optional[int] = None, drop:
         if drop is not None:
             gone = it.notes.pop(k - 1)
             out.absorb(_write_todo(case, todo))
-            out.say(f"note {k} dropped from {ref}: «{gone}» → TODO.md")
+            out.say(f"note {k} dropped from {ref}: «{gone}» → {_home_of(case, phase, [it])}")
             return out
         new = _pocket_text("note", text, ref)
         old, it.notes[k - 1] = it.notes[k - 1], new
         out.absorb(_write_todo(case, todo))
-        out.say(f"note {k} of {ref}: «{new}» (was: «{old}») → TODO.md")
+        out.say(f"note {k} of {ref}: «{new}» (was: «{old}») → {_home_of(case, phase, [it])}")
         return out
     text = _pocket_text("note", text, ref)
     for it in items:
@@ -5098,7 +5345,7 @@ def todo_note(case: Path, ref: str, text: str, edit: Optional[int] = None, drop:
                      f"the proof line already carries the file: el todo note {it.ref} --drop {len(it.notes)}")
     out.absorb(_write_todo(case, todo))
     refs = _refs(phase, items)
-    out.say(f"note added under {refs}: «{text}» → TODO.md" + (f" (note {len(items[0].notes)} of {ref})" if len(items) == 1 else ""))
+    out.say(f"note added under {refs}: «{text}» → {_home_of(case, phase, items)}" + (f" (note {len(items[0].notes)} of {ref})" if len(items) == 1 else ""))
     for it in items:
         _remind_link(case, f"{it.ref}", _item_context(it), out)
     return out
@@ -5713,6 +5960,10 @@ def todo_reopen(case: Path, ref: str, why: str, by: Optional[str] = None, runs: 
         it.cancelled, it.cancel_reason = False, ""  # the reason it was cancelled stays in the journal
     out.absorb(_write_todo(case, todo))
     out.lines += log(case, "DECISION", event, f"p{phase.n}").lines
+    far = [it for it in items if it.folded]
+    if far:  # TODO is full: the return stands, its words wait where they are
+        out.say(f"  TODO has no room for why, notes and expect of {_refs(phase, far)} yet: they stay in {_home_of(case, phase, far)} and "
+                f"come back with the first write that finds room · whole now: el todo show {far[0].ref}")
     refuted = {f"{it.ref}" for it in items}
     resting = [it for it in _all_items(todo) if it.done and set(it.after) & refuted]
     if resting:  # the fact chain: what stands on the refuted item is under question — shown, never reopened by el
@@ -5745,7 +5996,7 @@ RETURN_RE = re.compile(r"^(.+?) возвращ(?:ён|ены) в работу �
 # a case the owner leads sees the pattern sooner, and the line is shown, never refused (the number is a first guess,
 # to be moved by a live case, like every limit here)
 STALL_RETURNS = 3
-RULE_TWO_HANDS_RE = re.compile(r"^\s*- rule:\s*two\s+hands\b", re.M | re.I)  # the name as _rule_key reads it
+RULE_TWO_HANDS_RE = grammar.RULE_TWO_HANDS_RE
 RULE_TWO_HANDS = "rule: two hands — the owner agrees each phase's scope, a fresh session accepts each done item"
 
 
@@ -6338,6 +6589,7 @@ def _accept_selected(case: Path, out: Outcome, todo: grammar.Todo, phase: gramma
     engine = "" if who == "owner" else " · " + (next(iter(engines)) if len(engines) == 1 else "differs by item — see accepted: lines")
     by = f" · acceptor: {' | '.join(signs)}" if signs else ""
     out.say(f"accepted: {refs} by {who} ({_session_word(status)}{engine}){by} → TODO.md (accepted: line) · DECISION in the journal")
+    _say_folded(case, phase, items, out)
     if _awaits_hand(phase) and not _hand_due(phase, True):  # the hand it waited for came: the close is the next step
         out.say(f"phase {phase.n} {phase.name}: every item accepted — it waited for this; close it: "
                 f"{_close_command(case, phase, _journal(case))}")
@@ -7052,7 +7304,7 @@ def _later_boundary_line(todo: grammar.Todo) -> Optional[str]:
 def _two_hands(readme_body: str) -> bool:
     """The case rule «two hands» — a Context line `- rule: two hands …` (opt-in, like «items link their material»):
     here a fresh session accepts every done item of a running phase, and the owner agrees each phase's scope."""
-    return RULE_TWO_HANDS_RE.search(readme_body) is not None
+    return grammar.two_hands(readme_body)
 
 
 def _unaccepted_lines(case: Path, todo: grammar.Todo, readme_body: str) -> List[str]:
@@ -7959,6 +8211,9 @@ def phase_open(case: Path, n: int, name: str, goal: Optional[str], why: Optional
         out.say(f"phase {waiting.n} {waiting.name}: every item done, {len(due)} not accepted — [~] waits for the second hand, not "
                 f"a pause: nothing in it to resume · the second hand: el todo brief {due[0].ref} · once accepted, close it: "
                 f"{_close_command(case, waiting, _journal(case))}")
+    under_plan = [it for it in grammar.flat(todo.phase(n).items) if it.kept]
+    if under_plan:  # accepted before this phase had a file — by which el, the record does not say: shown, not rewritten (P15)
+        out.say(f"{_refs(todo.phase(n), under_plan)} accepted already: why, notes and expect stand in TODO — into the phase file: el todo fold {n}")
     if _two_hands(_readme_text(case)) and not _scope_agreed(_journal(case), n):
         out.warn(f"phase {n} opened without the owner's agreed scope (this case's rule: two hands) → el phase agree {n} \"the owner's words\"")
     _case_promise_hint(case, todo, n, out)
@@ -8171,7 +8426,7 @@ def phase_close(case: Path, n: int, summary: str, reflect: Optional[str] = None,
     # showed it; two later sessions read «waits for the owner: your scope» as a lock and stopped)
     unscoped = _two_hands(_readme_text(case)) and not _scope_agreed(journal, n)
     said = (f"{summary} · acceptance: {tally}" if tally else summary) + (f" · {SCOPE_UNAGREED}" if unscoped else "")
-    text = pf.read_text(encoding="utf-8").split("\n")
+    text = _put_folds(pf.read_text(encoding="utf-8").split("\n"), [], (todo.unfolded or {}).get(n, []))  # whole under `## Items at close`
     text[2] = f"result: {said}"
     goal_line = grammar.parse_phase_file("\n".join(text)).goal
     placed = text.pop(3) if len(text) > 3 and text[3].startswith(PATH_REF) else None  # the header line stays the header's
@@ -8363,7 +8618,7 @@ def _item_block_for_phase_file(case: Path, pf: Path, it: grammar.Item) -> List[s
         ln = ln[2:]
         ms = re.fullmatch(r"  - \[(.)\] (\d+\.\d+\.\d+) (.*)", ln)  # F25: a sub-item, in the same form one level down
         lines.append(f"  - {ms.group(2)} {'✓' if ms.group(1) in 'x/' else '✗'} {ms.group(3)}" if ms else ln)
-    return [_rewrite_links(ln, case, new_base=pf.parent)[0] for ln in lines]
+    return [_sections_by_name(_rewrite_links(ln, case, new_base=pf.parent)[0]) for ln in lines]
 
 
 ITEM_RESULT_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?(?:[,\s–-]+\d+\.\d+(?:\.\d+)?)*:")  # `RESULT · 2.1: …` · `2.1, 2.3: …` · `2.1-2.4: …`
@@ -8445,7 +8700,7 @@ def _cancel_phase(case: Path, todo: grammar.Todo, phase: grammar.Phase, why: str
     if not pf.exists():  # a planned phase: the file is born closed, so the collapsed line has somewhere to point
         store.make_dirs(pf.parent)
         store.write_file(pf, f"# Phase {phase.n} — {phase.name}\ngoal: {phase.summary or '—'}\nresult:\n\n## Notes\n")
-    lines = pf.read_text(encoding="utf-8").split("\n")
+    lines = _put_folds(pf.read_text(encoding="utf-8").split("\n"), [], (todo.unfolded or {}).get(phase.n, []))
     lines[2] = f"result: снято: {why}"
     if phase.notes:
         lines += ["", "## Notes at cancel", *(f"- note: {_rewrite_links(n, case, new_base=pf.parent)[0]}" for n in phase.notes)]
@@ -10901,6 +11156,7 @@ def _promise_line_flags(text: str, where: Optional[str]) -> List[Optional[int]]:
     line: None — no promise there; else the end of the part that holds them (a paused phase's ` — hold: …` is el's)."""
     flags: List[Optional[int]] = []
     context = False
+    a, b = _folds_of(_split_ends(text)[0])[:2] if where == "phase" else (-1, -1)  # the items folded there keep their promises
     for i, ln in enumerate(_split_ends(text)[0]):
         if where == "readme":
             h = grammar.SECTION_RE.match(ln)  # a section as `grammar.parse_readme` reads one — `##  Context` too (r24)
@@ -10919,7 +11175,8 @@ def _promise_line_flags(text: str, where: Optional[str]) -> List[Optional[int]]:
             else:
                 flags.append(None)
         elif where == "phase":  # the goal is the second line, as `grammar.parse_phase_file` reads it (`goal:` with or
-            flags.append(len(ln) if i == 1 and ln.startswith("goal:") else None)  # without a space; round 13)
+            flags.append(len(ln) if (i == 1 and ln.startswith("goal:"))  # without a space; round 13)
+                         or (a < i < b and TODO_EXPECT_LINE_RE.match(ln)) else None)
         else:
             flags.append(None)
     return flags
@@ -12108,7 +12365,7 @@ def _order_lines(case: Path, root: Path, readme_body: str, journal: Optional[gra
     if since is not None and held and held[0] and held_back is not None:
         held_back.append(_held_back_line(held[0], since))
     try:
-        todo_now = store.todo_of(case)
+        todo_now = _unfold(case, store.todo_of(case))
         lines.extend(_overdue_lines(todo_now, readme_body))  # a date that passed is out of order
         lines.extend(_until_lines(readme_body))                # a workaround past its until date (F3)
         lines.extend(_blind_items(todo_now, readme_body))    # an item with nowhere to go (case rule)
@@ -12271,7 +12528,7 @@ def entry(root: Path, case: Path) -> Outcome:
     with order.one_scan():  # one walk of the case's folders for the Links and for Order (L12)
         readme_body = _refresh_readme(case, out, look=True)
         todo_body, _ = stamp.split(store.read(case, "TODO.md"))
-        todo = grammar.parse_todo(todo_body)
+        todo = _unfold(case, grammar.parse_todo(todo_body))
         # phase lines follow their files (F18); a bare `waits:` name el wrote before 1.31.0 becomes a link (F6)
         if not todo.errors and (_derive_todo(case, todo) or BARE_WAITS_RE.search(todo_body)):
             try:
@@ -12840,7 +13097,7 @@ def case_words(case: Path) -> List[str]:
     resumed an item of another case). Longest first."""
     words: List[str] = []
     try:
-        todo = grammar.parse_todo(store.read(case, "TODO.md"))
+        todo = _unfold(case, grammar.parse_todo(store.read(case, "TODO.md")))
         for p in todo.phases:
             words += [p.name, p.summary, *p.notes]
             for it in grammar.flat(p.items):

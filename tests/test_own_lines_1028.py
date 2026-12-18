@@ -133,7 +133,7 @@ class ClosedPhaseHistory(Base):
         for argv in (("RESULT", f"done {closed}"), ("DECISION", "reflect: r"), ("DECISION", "align: a")):
             self.ok("log", "--phase", str(closed), *argv)
 
-    def _full(self, items: int = 98):
+    def _full(self, items: int = 148):  # 98 while the limit was 200 (the owner's word, 2026-12-18: 300)
         """Phase 1 open with `items` items, each with its why: 3 + 2 × items lines of the agent's text."""
         self.ok("phase", "open", "1", "Work", "--goal", "w")
         body, _ = stamp.split(self.read("TODO.md"))
@@ -158,8 +158,8 @@ class ClosedPhaseHistory(Base):
         self.ok("todo", "note", "1.1", "the two hundredth line")
         code, _, err = run("todo", "note", "1.2", "one more")
         self.assertEqual(code, 3, err)
-        self.assertIn("TODO is 201 lines of your text, limit 200", err)
-        self.assertIn("they are phase 1 Work: 199", err)
+        self.assertIn("TODO is 301 lines of your text, limit 300", err)
+        self.assertIn("they are phase 1 Work: 299", err)
         self.assertIn("el help cancel", err.rstrip("\n").split("\n")[-1], "the door ends the refusal")
         # one note per item: folding notes frees nothing here, so that door is not printed (the radio, Codex #238)
         self.assertNotIn("--edit", err)
@@ -169,7 +169,7 @@ class ClosedPhaseHistory(Base):
         self.ok("todo", "note", "1.1", "the two hundredth line")
         out, _ = self.ok("todo", "done", "1.1", "run:make test → OK", "the first is done")
         self.assertNotIn("? el todo note 1.1 'to re-run: …' — one line", out)  # the ready form is not printed over a full TODO
-        self.assertIn("TODO holds 200 of 200 lines of your text: make room first", out)
+        self.assertIn("TODO holds 300 of 300 lines of your text: make room first", out)
 
 
 class RefusalTail(Base):

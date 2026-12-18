@@ -438,7 +438,10 @@ PROBLEM (problem → root cause → fix) · RESULT (measurement, number, verdict
   `done` el holds the record to it: `expect: 2 of 3 filled — missing [run: …]` (filled by kind: what a proof
   shows, el does not judge — it does not show the promise? the item is not done: `el todo reopen N.M "why"`) · `result:` + proof lines,
   written by `done` only. `todo add … --why "…" --note "…" --expect "…"` sets them at once. why/note/expect
-  are yours and count in the 200 lines; result and proof lines are el's and do not. Each pocket has its own
+  are yours and count in the 300 lines; result and proof lines are el's and do not. An accepted item of a running phase
+  folds: its why, notes and expect stand in the phase file (`## Accepted items`), TODO keeps the line, the result and the
+  fact, `el todo show N.M` shows it whole, a reopen brings them back; items accepted before 1.96.0, and done ones of a case
+  with one hand — `el todo fold [N | N.M]`. Each pocket has its own
   command: `el todo edit N.M note "…"` would be the item's new words — el refuses it and names `el todo note`.
 - `fact:` — the fifth pocket: what the item is expected to establish (open) or has established (done); `-` says
   none. Every item of a RUNNING phase says what work is expected (`expect:`) — el warns at add and Order names
@@ -1024,6 +1027,8 @@ Why: the agent who did the work already knows what it meant and reads that into 
 only what lies in front of it. Anthropic's ART campaign (2026-09-23: 949 sessions, 119 tasks) never let a worker accept
 its own task — a supervisor did: the same model with a clean context. el launches nobody: it prints the brief and
 records the verdict.
+- accepted, an item of a running phase folds: TODO keeps its line, result, proofs, fact and signatures; its why, notes and
+  expect stand in the phase file — `el todo show N.M` reads it whole, a return (`reopen`) puts them back into TODO.
 - the same at the top: the agents' `el done` makes a top case ready, the owner's word closes it (`el done --by owner
   "his words"`) — items take a second hand, the case takes the owner's (el help cases).
 - acceptance is not an item and not an [owner] slot: written as text («accept 1.1 with a clean hand, not this session»)
@@ -1208,20 +1213,20 @@ README: 200 lines / 8 KB of YOUR text → warning · 300 lines / 12 KB → refus
   ≤ 150 chars (warning) — Decisions, Problems and Context are text, bounded by the byte limit only. The nested
   Links lines el renders from the files are reported, not counted — you cannot shorten them in README, and the
   file index must not squeeze out what the owner writes.
-TODO: ≤ 200 lines (100 before 0.20: a rollout through five environments × 17 steps is structure,
-  not water); item text ≤ 100 VISIBLE chars (80 before 0.21: `<Env>: [<Block>] <Action> -> expect
+TODO: ≤ 300 lines (100 before 0.20: a rollout through five environments × 17 steps is structure, not water; 200 before
+  1.96.0: a live case met it inside a running phase, half its lines finished items — those fold now, `el todo fold`); item text ≤ 100 VISIBLE chars (80 before 0.21: `<Env>: [<Block>] <Action> -> expect
   <Result>` is one action with its checkable outcome) — markdown links [name](path) count as `name`, nothing
   else is exempt: an item over 100 is rephrased, not recounted (the owner's word 2026-09-15 — verb first, the
   path stays, the filler goes); a refusal cuts at the last boundary of meaning (— ; : · ,) and offers the rest
   as the item's note in a ready command (`el todo add N '…' --note '…'`); no boundary fits → rephrase: the refusal
   names the words a cut would lose and offers no cut (a live report, 2026-10-02: a cut shown as a suggestion was taken
   and the claim lost a word); an opaque id (a hash, a generated entity id) is a trace, not words — it goes to a note;
-  pockets (F22): `why:` / `note:` ≤ 150 visible chars each and they count in the 200 lines — a pocket has no place
+  pockets (F22): `why:` / `note:` ≤ 150 visible chars each and they count in the 300 lines — a pocket has no place
   for a rest, so its refusal never offers a cut: it says what counts (link names, with their share), what a cut
   would lose, and that the context goes to a file linked by a short name (feedback 2026-10-05: one voice at every
   door — item, pocket, phase note, a plan's intent, whose rest becomes a phase note); `result:` and the
   proof lines under it are el's — reported, not counted, and so is the line of a closed phase (close writes it, no door
-  shortens it: a case of 194 closed phases kept its 200 lines for the open one, 2026-10-28); a refusal names which phase
+  shortens it: a case of 194 closed phases kept its lines for the open one, 2026-10-28); a refusal names which phase
   holds the lines and the way out — written whole: el cuts nothing in README, TODO or a phase
   file (the owner's word, 2026-09-25 — a cut part is lost to the reader; `result:`, `closed:`, `last:`, Links, the TODO
   phase line and the Digest carry the whole text);

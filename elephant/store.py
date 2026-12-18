@@ -216,6 +216,13 @@ def read(case: Path, name: str) -> str:
                                   f"mv {shlex.quote(str(p) + '.utf8')} {shlex.quote(str(p))} && el check")
 
 
+def _asks_two_hands(case: Path) -> bool:
+    try:
+        return grammar.two_hands(stamp.split(read(case, "README.md"))[0])
+    except (StoreError, OSError):
+        return False
+
+
 def todo_of(case: Path) -> grammar.Todo:
     return grammar.parse_todo(read(case, "TODO.md"))
 
@@ -1504,7 +1511,7 @@ def write(case: Path, name: str, body: str) -> WriteReport:
         if introduced and name == "TODO.md":  # F4's doors from TODO as saved — not from the write refused (2026-11-18)
             saved = current.rstrip("\n").split("\n") if current else []
             introduced = [dataclasses.replace(f, message=f.message.split(grammar.ROOM_SEP)[0] + grammar.ROOM_SEP
-                                              + grammar.make_room(saved))
+                                              + grammar.make_room(saved, grammar.todo_lines(new_lines)[0] - grammar.TODO_MAX_LINES, _asks_two_hands(case)))
                           if f.rule == "F4" and grammar.ROOM_SEP in f.message else f for f in introduced]
         if introduced:
             raise StoreError(list_refusal(f"{name}: refused, {len(introduced)} rule violation(s)",

@@ -112,7 +112,7 @@ class FirstLineCarriesTheReason(Base):
         self.ok("phase", "open", "1", "Work", "--goal", "w")
         from elephant import stamp, store
         body, _ = stamp.split(self.read("TODO.md"))
-        body = body.rstrip("\n") + "\n" + "".join(f"  - [ ] 1.{m} item {m}\n    - why: why {m}\n" for m in range(1, 99))
+        body = body.rstrip("\n") + "\n" + "".join(f"  - [ ] 1.{m} item {m}\n    - why: why {m}\n" for m in range(1, 149))
         store.write(self.case(), "TODO.md", body)
         self.ok("todo", "note", "1.1", "the two hundredth line")
 
@@ -123,7 +123,7 @@ class FirstLineCarriesTheReason(Base):
             self.assertEqual(code, 3, err)
             first = err.split("\n")[0]
             self.assertIn("F4", first, f"attempt {attempt}: {err}")
-            self.assertIn("TODO is 201 lines of your text, limit 200", first)
+            self.assertIn("TODO is 301 lines of your text, limit 300", first)
             self.assertIn("lines, not characters", first)
             self.assertFalse(first.rstrip().endswith(":"), first)
 
@@ -253,7 +253,7 @@ class CodexRoundTwo(Base):
     def test_the_session_memory_is_no_put_back_line_and_the_reason_ends_it(self):
         from elephant import stamp, store
         body, _ = stamp.split(self.read("TODO.md"))
-        body = body.rstrip("\n") + "\n" + "".join(f"  - [ ] 1.{m} item {m}\n    - why: why {m}\n" for m in range(2, 99))
+        body = body.rstrip("\n") + "\n" + "".join(f"  - [ ] 1.{m} item {m}\n    - why: why {m}\n" for m in range(2, 149))
         store.write(self.case(), "TODO.md", body)
         self.ok("todo", "note", "1.1", "fill")
         self.ok("todo", "note", "1.2", "the two hundredth line")

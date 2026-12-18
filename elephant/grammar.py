@@ -7,7 +7,7 @@ agent can look the rule up. Nothing here touches the filesystem.
 """
 import re
 from dataclasses import dataclass, field
-from typing import Tuple, List, Optional
+from typing import Dict, Tuple, List, Optional
 
 from . import stamp as stamp_mod
 
@@ -17,7 +17,7 @@ README_MAX_LINES, README_MAX_BYTES = 300, 12 * 1024
 README_POINTER_CHARS = 150
 # 200 since 0.20 (feedback 2026-09-09): a rollout through five environments × 17 steps plus 26 phase
 # lines is 113 lines of structure, not water — at 100 the agent cancelled live phases to fit.
-TODO_MAX_LINES = 200
+TODO_MAX_LINES = 300
 # 100 since 0.21 (feedback 2026-09-09): a rollout step reads `<Env>: [<Block>] <Action> -> expect <Result>`
 # — the expected result IS the checkable outcome F13 asks for, and 80 squeezed it to `ENABLED=1`;
 # 100 plus the `  - [ ] NN.MM ` prefix still fits one terminal line of 120 columns.
@@ -462,6 +462,10 @@ class Item:
     subs: List["Item"] = field(default_factory=list)
     cancelled: bool = False
     cancel_reason: str = ""
+    # the owner's word, 2026-12-18: an accepted item of a running phase keeps its line, result and fact in TODO — its why,
+    # notes and expect stand in the phase file under `## Accepted items`; read from there, they come with this mark
+    folded: bool = False
+    kept: bool = False  # accepted by an el before 1.96.0, its pockets still in TODO: they stay until `el todo fold` (P15)
 
     @property
     def ref(self) -> str:
@@ -515,6 +519,8 @@ def flat(items: List[Item], cancelled: bool = False) -> List[Item]:
 class Todo(Result):
     phases: List[Phase] = field(default_factory=list)
     later: List[Item] = field(default_factory=list)  # F24: the general list — items with no phase yet, n = 0, `Lm`
+    unfolded: Optional[Dict[int, List[str]]] = None  # phase → the items whose pockets were read from its file; None — not read
+    making_room: bool = False  # `el todo fold`: the lines it frees are for the write that asked, not for pockets that wait
 
     def phase(self, n: int):
         return next((p for p in self.phases if p.n == n), None)
@@ -552,10 +558,41 @@ def todo_lines(text_lines: List[str]) -> Tuple[int, int, List[Tuple[str, int]]]:
     return own, rendered, sorted(blocks.items(), key=lambda kv: -kv[1])
 
 
+OWN_POCKET_RE = re.compile(r"^ {4}(?: {2})?- (?:why|note|expect): ")  # the pockets `el todo fold` carries to the phase file
+
 ROOM_SEP = " — make room where they are: "  # F4's doors follow it; a refused write names them from the file as saved
 
 
-def make_room(text_lines: List[str]) -> str:
+RULE_TWO_HANDS_RE = re.compile(r"^\s*- rule:\s*two\s+hands\b", re.M | re.I)  # the name as commands._rule_key reads it
+
+
+def two_hands(readme_body: str) -> bool:
+    """The case rule «two hands» — a Context line `- rule: two hands …`: a done item is finished once another hand accepts it."""
+    return RULE_TWO_HANDS_RE.search(readme_body) is not None
+
+
+def foldable(text_lines: List[str], hands: bool = False) -> Tuple[int, int]:
+    """What `el todo fold` takes from TODO as it stands: (items, lines) — the why, notes and expect of a finished item, or a
+    cancelled sub-item, of a phase that has its file. Finished: done, and accepted where the case asks two hands — by its own
+    `accepted:` line, not by its mark: the rule may have come after the mark was drawn (Codex, 77.3 r3)."""
+    items, item, running = [], None, False
+    for ln in text_lines:
+        m, p = ITEM_RE.match(ln) or SUB_ITEM_RE.match(ln), PHASE_LINE_RE.match(ln)
+        if p or ln.strip() == LATER_HEAD:
+            own_file = p and re.search(rf"\[phases/{p.group(2)}-[^\]]*\.md\]\(phases/{p.group(2)}-", ln)  # a plan has none, whatever
+            running, item = bool(own_file) and p.group(1) != "x", None  # its goal links to (Codex, 77.3 r2)
+        elif m:
+            item = [m.group(1), 0, False]
+            items += [item] if running else []
+        elif item and OWN_POCKET_RE.match(ln):
+            item[1] += 1
+        elif item and re.match(r" {4}(?: {2})?- accepted: ", ln):
+            item[2] = True
+    held = [n for mark, n, accepted in items if n and (mark == "-" or mark == "x" and (accepted or not hands))]
+    return len(held), sum(held)
+
+
+def make_room(text_lines: List[str], need: int = 0, hands: bool = False) -> str:
     """The doors that free lines of TODO, each one that does (the radio, Codex #238, 2026-11-12: the F4 refusal said «a
     pocket that holds a story points at a file instead» — a note rewritten as a link is still one line, so the door freed
     none, and the open phase could not close yet). Notes free lines only folded: the node that holds the most notes —
@@ -566,6 +603,7 @@ def make_room(text_lines: List[str]) -> str:
     the lines folds them when it closes — said in words: el cannot know
     that it has ended, and an item nobody needs is the agent's call, so neither is printed as a command."""
     counts, ref, pocket = {}, "", ""
+    ended, held = foldable(text_lines, hands)
     for ln in text_lines:
         m = ITEM_RE.match(ln) or SUB_ITEM_RE.match(ln)
         if m:
@@ -581,6 +619,12 @@ def make_room(text_lines: List[str]) -> str:
             counts[ref] = counts.get(ref, 0) + 1
     heavy, n = max(counts.items(), key=lambda kv: kv[1], default=("", 0))
     doors = []
+    if held:
+        short = f" — it frees {held} of the {need} lines this write is over by" if need > held else ""
+        doors.append(f"{ended} finished item(s) hold {held} lines of why, notes and expect — el todo fold: they go to the phase "
+                     f"file, TODO keeps each item's line, result and fact{short}")
+    if need > held:  # the write itself may ask for less (Codex, 77.3: an item with why and expect over one free line)
+        doors.append("each why, note and expect of a new item is a line of its own: the item alone takes one")
     if n >= 2:
         cmd = f"el phase note {heavy.split()[1]}" if heavy.startswith("phase ") else f"el todo note {heavy}"
         doors.append(f"{heavy} holds the most notes — put their text in one file of the case, keep note 1 as its link: "
@@ -604,7 +648,7 @@ def parse_todo(text: str) -> Todo:
         held = " · ".join(f"{k}: {v}" for k, v in blocks[:4])
         r.error("F4", 0, f"TODO is {own} lines of your text, limit {TODO_MAX_LINES}{aside} — it counts lines, not characters: "
                          f"shorter words free none" + (f"; they are {held}" if held else "")
-                + ROOM_SEP + make_room(lines))
+                + ROOM_SEP + make_room(lines, own - TODO_MAX_LINES))
     phase, item, seen = None, None, set()
     sub: Optional[Item] = None  # F25: the sub-item whose lines are being read — they sit two spaces deeper than an item's
     in_result = False  # after `    - result:` the evidence nests one level deeper
