@@ -510,7 +510,7 @@ class Round6(Rename):  # Codex, acceptance of 72.1, round 6
         self.ok("case", "rename", "Yes", "--by", "owner", "Yes, rename it to Yes")
         self.assertTrue(self.find("yes").is_dir())
 
-    def test_a_proof_with_a_space_into_the_old_folder_is_named(self):  # L15: mv does not rewrite it either
+    def test_a_proof_with_a_space_into_the_old_folder_follows(self):  # L15, fixed 2026-12-17: every door reads el's own form
         shop = self.find("shop")
         (shop / "docs").mkdir()
         (shop / "docs" / "stock proof.md").write_text("# s\nsummary: s\n", encoding="utf-8")
@@ -519,8 +519,11 @@ class Round6(Rename):  # Codex, acceptance of 72.1, round 6
         self.ok("todo", "add", "1", "check the neighbour's stock")
         self.ok("todo", "done", "1.1", f"file:../{shop.name}/docs/stock proof.md", "recorded")
         out = self.ok("--case", shop.name, "case", "rename", NEW, "--by", "owner", YES)[0]
-        self.assertIn("in a form el does not rewrite yet", out)
-        self.assertIn(f"{self.find('bakery').name}/TODO.md", out.split("does not rewrite yet")[1])
+        self.assertNotIn("does not rewrite yet", out)
+        todo = (self.find("bakery") / "TODO.md").read_text(encoding="utf-8")
+        new = self.find("shop-and-the-cafe").name
+        self.assertIn(f"](../{new}/docs/stock proof.md)", todo)
+        self.assertNotIn(f"](../{shop.name}/docs/", todo)
 
     def test_links_through_another_spelling_of_the_old_place_are_named(self):
         shop = self.find("shop")
@@ -939,7 +942,7 @@ class Round18(Rename):  # Codex, acceptance of 72.1, round 18
         self.refused("case", "rename", "Cafe", "--by", "owner", "Yes﹖ Rename it.")
         self.ok("case", "rename", "Cafe", "--by", "owner", "Yes, please re\u200ename it.")
 
-    def test_a_document_that_is_not_utf8_is_named(self):
+    def test_a_document_that_is_not_utf8_follows_byte_for_byte(self):  # named and left before 2026-12-18 (76.3 r22)
         shop = self.find("shop").name
         self.ok("case", "new", "bakery", "--goal", "bread")
         docs = self.find("bakery") / "docs"
@@ -948,8 +951,8 @@ class Round18(Rename):  # Codex, acceptance of 72.1, round 18
         notes.write_bytes(f"# n\n[s](../../{shop}/README.md)\n".encode() + b"\xff\n")
         before = notes.read_bytes()
         out = self.ok("--case", shop, "case", "rename", NEW, "--by", "owner", YES)[0]
-        self.assertEqual(notes.read_bytes(), before)
-        self.assertIn("docs/notes.md", out.split("still naming the old folder")[1])
+        self.assertEqual(notes.read_bytes(), before.replace(shop.encode(), self.find("shop-and-the-cafe").name.encode()))
+        self.assertNotIn("docs/notes.md", out.partition("still naming the old folder")[2])
 
     def test_an_instruction_file_in_a_hidden_folder_of_a_case_is_named(self):
         shop = self.find("shop").name
@@ -973,7 +976,9 @@ class Round19(Rename):  # Codex, acceptance of 72.1, round 19
         (docs / "aGeNtS.md").write_bytes(f"[s](../../{shop}/README.md)\n".encode() + b"\xff\n")
         out = self.ok("--case", shop, "case", "rename", NEW, "--by", "owner", YES)[0]
         named = out.split("still naming the old folder")[1]
-        self.assertIn(".someday/idea.md", named)
+        raw = (sd / "idea.md").read_bytes()  # an idea follows, its bytes kept (76.3 r22); an instruction file is named only
+        self.assertIn(f"](../.cases/{self.find('shop-and-the-cafe').name}/README.md)".encode(), raw)
+        self.assertTrue(raw.endswith(b"\xff\n"))
         self.assertIn("docs/aGeNtS.md", named)
 
     def test_the_fix_for_a_case_file_link_runs_when_the_cases_folder_is_a_link(self):

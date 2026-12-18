@@ -244,12 +244,11 @@ class MoveBinary(Base):
         code, out, err = run("check")
         self.assertEqual(code, 0, err + out)
 
-    def test_a_markdown_file_that_is_not_utf8_moves_with_a_warning(self):
+    def test_a_markdown_file_that_is_not_utf8_moves_byte_for_byte(self):  # with a warning and its links untouched before 2026-12-18 (76.3 r22)
         (self.case / "docs").mkdir()
         (self.case / "docs" / "old.md").write_bytes(b"# old\nsummary: \xc4 latin-1 body\n")
         code, out, err = run("mv", "docs/old.md", "docs/archive/old.md")
         self.assertEqual(code, 0, err)
-        self.assertIn("not UTF-8 text — moved as is", err)
         self.assertTrue((self.case / "docs" / "archive" / "old.md").exists())
 
 

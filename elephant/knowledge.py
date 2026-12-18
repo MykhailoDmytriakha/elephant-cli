@@ -206,7 +206,16 @@ old runs and accepted proofs kept on purpose are not asked to change. `el order`
   documents) → moved with `el mv` links follow by themselves; moved without el → `el relink
   old new` rewrites every link, the journal included; gone for good, or an example written as a
   link → `el relink old none` turns those links into literal text (the words stay, the claim of
-  a file goes). In the journal only file-looking targets count (`docs/x.md`, not `path`).
+  a file goes) — a dead link outside the project too (a temporary folder): retiring writes no file
+  there. In the journal only file-looking targets count (`docs/x.md`, not `path`). Every door reads
+  a link the same way: `<path with a space>`, a title after the path (`docs/x.md "caption"`), a
+  reference definition on its own line (`[label]: docs/x.md`), an image inside a link and el's own
+  `[a b.md](ev/a b.md)`; words in brackets (`[note](see below)`) are no link. Give relink the target as
+  Order prints it — from the document it is written in. A name el cannot read back in a link — a `[`,
+  `]`, `<`, `>`, a backtick, a line break or a tab, two spaces in a row, a parenthesis that pairs with none, a spaced name with no
+  folder and no extension, a name read as an address (`http:x`) — is refused by `done`, and by `mv`
+  and `relink` of a proof, before anything is written, with the rename that reads back; a definition
+  moved onto a name with a space is written `[label]: <path>`.
   A link may name a file of the project outside the case (`../../.howto/x.md`): give relink the path as Order
   prints it; read two ways that both have links, it asks for the absolute path rather than guess. A line cited
   after the path — `file.py:514`, `:12-30`, `#L514` — and CommonMark's `<path>` point at the file: live while it
@@ -512,7 +521,8 @@ as its beginning), as a hint — 8 hex prove no beginning, and an addition can t
 whose file is gone holds `accept` and `phase close` the same way: moved — `el relink old new` carries the version when the
 bytes are the same; kept as a copy — `done` on it; else `reopen`. el's own rewrites carry the version along —
 `el mv`, `el relink`, `el order --adopt` rewrite documents (in this case and the cases above it), and that is not a
-change of content; a change the author made before them stays a change. One proof line per file: a range that mixes
+change of content — the version follows in TODO and in the file of a closed phase alike; a change the author made before
+them stays a change. One proof line per file: a range that mixes
 open and done items goes through the same door, and a version is never dropped by a proof given without one. No version: a file of the project (source code lives on — its fixed version is a commit,
 `ref:<hash>`, its truth a run), the case's own files (README · TODO · JOURNAL, phase files: el writes them), a proof
 written before 1.35.0, a closed phase (history). In root mode the project folder is the case: the version goes where el

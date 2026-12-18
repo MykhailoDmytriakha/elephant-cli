@@ -404,7 +404,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("relink", help="the file already moved without el: rewrite every link from old to new (journal included), move nothing; new = none retires the links into literal text", allow_abbrev=False)
     s.add_argument("old", help="the path the links still name (docs/x.md) — must not exist any more")
-    s.add_argument("new", help="where the file is now (docs/notes/x.md) — must exist; or `none` (gone for good / an example)")
+    s.add_argument("new", help="where the file is now (docs/notes/x.md) — must exist; or `none` (gone for good / an example — a dead link outside the project too)")
 
     s = sub.add_parser("someday", help="the ideas closed cases did not get to, a file each in .someday/ beside .howto/; "
                                        "`el someday gather` files those an older el left in closed cases", allow_abbrev=False)

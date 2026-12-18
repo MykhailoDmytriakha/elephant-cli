@@ -208,8 +208,10 @@ def _key(kind: str, words: str, quoted: bool = True, case: Optional[Path] = None
 
 def _link_path(proof: str) -> str:
     import re
-    m = re.fullmatch(rf"\[[^\]]*\]\(({grammar.LINK_TARGET_SPACED})\)", grammar.split_fingerprint(proof)[0])
-    return m.group(1) if m else proof
+    from . import order
+    m = re.fullmatch(rf"\[{grammar.LINK_NAME}\]\(({grammar.LINK_DEST})\)", grammar.split_fingerprint(proof)[0])
+    d = order._dest(m.group(1)) if m else None
+    return d[0] if d else (m.group(1) if m else proof)
 
 
 def _todo_done(items: List[grammar.Item], proofs, **_) -> Optional[str]:

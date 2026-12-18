@@ -84,13 +84,40 @@ ITEM_REF = r"\d+\.\d+(?:\.\d+)?"
 AFTER_REF_RE = re.compile(ITEM_REF + r"|[A-Za-z0-9][\w-]*")  # F19: an item N.M, a sub-item N.M.K or a nested case name
 # one grammar of a link for every counter and cutter: a name may hold one level of brackets (`[trace [prod]](…)`), a target
 # one level of balanced parentheses and a title (`(docs/(prod).md "source, details")`) — CommonMark (Codex, 2026-10-05)
-LINK_PATTERN = r"\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\((?:[^()]|\([^()]*\))*\)"
+LINK_PATTERN = r"\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*\)"
 LINK_RE = re.compile(LINK_PATTERN)
 # a link's target as a path — no spaces, one level of balanced parentheses: the patterns that read or rewrite a target
 # share it (feedback 2026-10-18: `app/(pages)/(private)/…/page.tsx`, a route folder, was cut at its first `)` in the
 # brief and in check — a dozen patterns read `[^)]+` while LINK_PATTERN above knew the parentheses)
-LINK_TARGET = r"(?:[^()\s]|\([^()\s]*\))+"
-LINK_TARGET_SPACED = r"(?:[^()]|\([^()]*\))+"  # the same, where el reads its own links back: a file name may hold a space
+_ESC = r"\\(?:[()]|(?![()]))"  # a backslash takes the parenthesis after it: `Report\(draft\).pdf` (CommonMark; Codex, 76.3 r19)
+
+
+def _balanced(char: str, deep: int = 3) -> str:
+    """One piece of a target: a character, or parentheses that pair, three deep (`Report(May(draft)).pdf`; Codex, 76.3 r20)."""
+    piece = char
+    for _ in range(deep):
+        piece = rf"{char}|\((?:{piece})*\)"
+    return rf"(?:{piece})"
+
+
+LINK_TARGET = _balanced(rf"[^()\s\\]|{_ESC}") + "+"
+LINK_TARGET_SPACED = _balanced(rf"[^()\n\\]|{_ESC}") + "+"  # the same, where el reads its own links back: a file name may hold a space
+# A link's destination as every door reads it — the counters, Order, mv, relink, rename, the rebase of a moved text
+# (2026-12-17, L15 and L23: `done` wrote `[a b.md](ev/a b.md)`, Order read it back, and `el mv` said «no links pointed
+# at it» — the rewriting doors read LINK_TARGET, which has no space). CommonMark's `<path>`, which may hold a space; a
+# plain path with one level of balanced parentheses; either with a title after it (`"…"`, `'…'`, `(…)`); and el's own
+# form of a name with a space, which every el since its first version writes and reads back — so el keeps writing it
+# (a writer writes only what every el reads: an older el on another machine reads no `<…>` on a proof line).
+# Which of these is a file is `order.link_parts`'s word: a space outside `<…>` names a file only where it looks like one.
+# A link's name as every door reads it: one level of brackets inside (`[trace [prod]](…)`, `[approved [signed].txt](…)`,
+# Next.js's `[id].tsx`) — the name el writes for a file is the file's name (2026-12-17, Codex, acceptance of 76: seven
+# patterns read a name with no bracket, and a proof named `Report [signed].md` was dead to the closed phase's carry).
+LINK_NAME = r"(?:[^\[\]\n]|\[[^\[\]\n]*\])*"
+LINK_TITLE = r"""[ \t]+(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\((?:[^()\\\n]|\\.)*\))"""  # a backslash escapes (Codex, 76.3 r4)
+LINK_QUOTED = r"""[ \t]+(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')"""  # a quoted title after el's spaced form: a lone `(` in it is
+# the title's (`(Meeting Notes.pdf "Approved (draft")`; Codex, 76.3 r23)
+LINK_ANGLE = r"<(?:[^<>\n\\]|\\(?:[<>]|(?![<>])))*>"  # `<path>`: a `>` in the name escaped, as CommonMark writes it (Codex, 76.3 r18)
+LINK_DEST = rf"(?:{LINK_ANGLE}(?:{LINK_TITLE})?|{LINK_TARGET}(?:{LINK_TITLE})?|{LINK_TARGET_SPACED}{LINK_QUOTED}|{LINK_TARGET_SPACED})"  # one group: safe inside any pattern
 # What a shell substitution leaves in a text argument — a write with one is refused (main.shell_trace), and a door el prints
 # is printed only when its text has none (order.links_door, 2026-11-07: a folder `two  spaces/` got a door that was refused).
 SHELL_TRACES = (

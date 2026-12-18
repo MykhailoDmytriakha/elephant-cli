@@ -8,6 +8,7 @@ import contextlib
 import copy
 import datetime as dt
 import hashlib
+import errno
 import os
 import posixpath
 import random
@@ -18,7 +19,7 @@ import shlex
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import grammar, hints, migrate, onboarding, order, stamp, store
 from .store import StoreError
@@ -783,7 +784,7 @@ def _draw_decisions(readme: str, journal: grammar.Journal, hand: bool = False) -
     if start is None:
         return readme
     end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
-    known = {" ".join(re.sub(rf"\[([^\]]+)\]\({grammar.LINK_TARGET}\)", r"\1", _event_words(ev)).split()).lower()
+    known = {" ".join(re.sub(rf"\[({grammar.LINK_NAME})\]\({grammar.LINK_DEST}\)", r"\1", _event_words(ev)).split()).lower()
              for e in journal.entries for ev in e.events if ev.type == "DECISION"}
     known_sans = {_sans_files(k) for k in known}  # the same decision with a file moved (relink renames its link)
     body, drawn_on, edited = [], False, []
@@ -793,7 +794,7 @@ def _draw_decisions(readme: str, journal: grammar.Journal, hand: bool = False) -
             continue
         if drawn_on and ln.startswith("  - "):
             words = re.sub(r"^  - \d{4}-\d{2}-\d{2} · ", "", ln)
-            plain = re.sub(rf"\[([^\]]+)\]\({grammar.LINK_TARGET}\)", r"\1", words)  # the form el draws, links as names
+            plain = re.sub(rf"\[({grammar.LINK_NAME})\]\({grammar.LINK_DEST}\)", r"\1", words)  # the form el draws, links as names
             flat = " ".join(plain.split()).lower()
             if hand and flat not in known and _sans_files(flat) not in known_sans:  # a drawn line edited by hand: its words are no decision of the
                 edited.append(words)  # journal — kept as the agent's own line, not dropped (polygon pm-haiku-15: the edit
@@ -819,7 +820,7 @@ def _draw_decisions(readme: str, journal: grammar.Journal, hand: bool = False) -
                 continue  # a newer decision corrects it: the journal keeps it, README shows the correction (the owner, «а»)
             # history, not pointers: a link of the journal becomes its name — README holds its links to F16, the journal
             # does not, and an old decision must not bring a dead link into the owner's page
-            words = re.sub(rf"\[([^\]]+)\]\({grammar.LINK_TARGET}\)", r"\1", _event_words(ev))
+            words = re.sub(rf"\[({grammar.LINK_NAME})\]\({grammar.LINK_DEST}\)", r"\1", _event_words(ev))
             if " ".join(words.split()).lower() in own:  # the whole decision: a shared opening is not the same choice
                 continue  # the agent wrote it into Decisions already
             picked.append(f"  - {e.date} · {words}")
@@ -1022,7 +1023,7 @@ PROVENANCE_RE = re.compile(r"^session: [\w.:-]+$")  # the trailer el adds under 
 def _event_words(ev: grammar.Event) -> str:
     """An event as one line of words: the headline without its «there is a body» mark, then the body — the provenance
     lines el adds (`session: …`) left out. What README shows of the journal is the whole event, not a cut of it."""
-    head = ev.text[:-2].rstrip() if ev.text.endswith(" …") else ev.text
+    head = ev.text[:-2].rstrip() if ev.text.endswith(" …") else "" if ev.text == "…" else ev.text  # «…» alone: all is below
     body = list(ev.body)
     while body and PROVENANCE_RE.match(body[-1]):  # el's own trailer, last — not a wrapped line of the author's words that
         body.pop()                                  # happens to begin «session:» (Codex acceptance, round 14)
@@ -1315,15 +1316,13 @@ def _rewrap_events(text: str) -> str:
         words = txt[:-2].rstrip() if txt.endswith(" …") else txt
         try:
             head, rest = _split_headline(typ, words)
-        except TooLong:  # a link at the very start, longer than any headline: the line stays, the write says so
-            out += lines[i:j]
-            i = j
-            continue
+        except TooLong:  # a link at the very start, longer than any headline: whole into the body, the headline says «…»
+            head, rest = "", words  # (Codex, 76.5 r18: `relink … none` of a 191-char link was refused by its own two backticks)
         if rest and len(body) < grammar.EVENT_BODY_LINES:
             body.insert(0, rest)
         elif rest:
             body[0] = f"{rest} {body[0]}"
-        out += [f"  {typ} · {head} …"] + [f"    {b}" for b in body]
+        out += [f"  {typ} · {head} …" if head else f"  {typ} · …"] + [f"    {b}" for b in body]
         i = j
     return "\n".join(out)
 
@@ -1812,16 +1811,156 @@ EVIDENCE_KINDS_HELP = ("file:<path in the case or the project> (a photo, pdf, re
 def _file_value(case: Path, value: str) -> str:
     """A typed `file:` value as the door reads it: a link pasted whole gives its path; a path from `/`, `~` or through
     `..` is taken when it lands inside the project, as a path from there."""
-    m = re.fullmatch(rf"\[[^\]]*\]\(({grammar.LINK_TARGET_SPACED})\)", value)  # a link pasted whole is accepted; the path is what counts
+    m = re.fullmatch(rf"\[{grammar.LINK_NAME}\]\(({grammar.LINK_DEST})\)", value)  # a link pasted whole is accepted; the path is what counts
     if m:
-        value = m.group(1)
+        value = _dest_path(m.group(1))
     if value.startswith(("/", "~")) or ".." in Path(value).parts:
         inside = _inside_project(case, value)  # the form wider, the canon inside (a live migration, 2026-10-07: a recipe
         if inside is None:                     # in .howto/ named from the case as ../../.howto/x.md was refused)
             raise StoreError(f"file: takes a path inside the case or the project, e.g. file:evidence/receipt.pdf or "
                              f"file:src/app/parser.ts — `{value}` leads outside the project", 2)
-        value = inside
+        meant = _typed_path(value)
+        meant = _real(meant if meant.is_absolute() else case / meant)
+        from_case = os.path.relpath(meant, _real(case))  # the case holds a file of the same path: said from the case, or
+        value = next((x for x in (inside, from_case) if (f := _evidence_file(case, x)) is not None  # the proof would be
+                      and _same_file(f, meant)), inside)  # the other one's (Codex, 76.1 r19: `$PWD/shared/Report.pdf`)
     return value
+
+
+def _shown_rel(rel: str) -> str:
+    """A path as words of a refusal: a line break or another control character in it shown escaped, not as a break."""
+    return rel if rel.isprintable() else repr(rel)[1:-1]
+
+
+def _dash(*paths: str) -> str:
+    """`-- ` before paths of a printed el call when one starts with `-`: argparse reads it as an option otherwise."""
+    return "-- " if any(p.startswith("-") for p in paths) else ""
+
+
+def _mv_word(rel: str) -> str:
+    """A case path as a word of `el mv`: one that begins with a space goes as `./ name` — the door takes outer spaces off."""
+    return _door_word(f"./{rel}" if rel.startswith(" ") else rel)
+
+
+def _door_word(text: str) -> str:
+    """A shell word of a printed door: `_word`, and a control character in it as `$'…'` (shell_word) — one line, run as printed."""
+    return _word(text) if text.isprintable() else shell_word(text)
+
+
+def _reads_back_as(case: Path, name: str, rel: str) -> bool:
+    """el's proof line `- file: [name](rel)`, written and read by the readers themselves, names `rel`: the proof line's
+    reader, the reader of Order and the rewriting doors — on the whole line, so a backtick in the name that opens code over
+    the link counts (Codex, 76.1 r11) — and the journal keeps the path whole. Asked, not guessed from a list of characters."""
+    link = f"[{name}]({rel})"
+    t = order.link_parts(rel, case, _in_place({_real(case / rel)}))
+    return (_link_path(link) == rel and order.link_targets_as_written(f"- file: {link} · #00000000") == [rel]
+            and order.link_parts(rel) is not None and t is not None and t.path == rel and _name_kept(rel))
+
+
+def _name_kept(rel: str) -> bool:
+    """A path the journal writes back as it is: printable, no run of spaces — the journal makes one space of any run, so a
+    proof named so is a dead link there (Codex, 76.1, rounds 4 and 8: a tab, two spaces)."""
+    return (rel.isprintable() and "  " not in rel and rel == rel.rstrip(" ")
+            and not order._LINE_TAIL_RE.match(rel))  # a space at an end, a `:7` read as a cited line (Codex, 76.1 r20)
+
+
+def _readable_name(name: str) -> str:
+    """`name` with what no link el writes can hold read back — `[`, `]`, `<`, `>`, a backtick, a parenthesis that pairs
+    with none — each made `-`."""
+    out = re.sub(r"[\[\]<>`\\]", "-", name)
+    out = "".join(ch if ch.isprintable() else "-" for ch in out)  # a line break, a tab, U+0080, U+200B … (Codex, 76.1 r3, r9)
+    out = re.sub(r" {2,}", " ", out).strip(" ") or "-"  # a run of spaces as the journal writes it (Codex, 76.1 r8); no
+    # space first: the doors take it off a typed path (Codex, 76.1 r12)
+    depth, bad = 0, False
+    for ch in out:
+        depth += (ch == "(") - (ch == ")")
+        bad = bad or depth < 0
+    return out.replace("(", "-").replace(")", "-") if bad or depth else out
+
+
+def _fit_name(name: str, k: int) -> str:
+    """`name` no longer than a file system takes, its `-k` and its extension kept."""
+    stem, ext = os.path.splitext(name)
+    tail = f"-{k}" if k > 1 and stem.endswith(f"-{k}") else ""
+    stem = stem[:len(stem) - len(tail)]
+    while len(os.fsencode(stem + tail + ext)) > NAME_MAX_BYTES and stem:
+        stem = stem[:-1]
+    return stem + tail + ext
+
+
+def _readable_choice(case: Path, target: Path) -> Optional[Path]:
+    """A free name for `target` that el's link reads back, by the same test the doors ask (`_reads_back_as`): the odd
+    characters made `-`, then the parentheses too, then the spaces — in every part of its path from the case, or from the
+    project for a project file (a folder too: Codex, 76.1 r6, r10); a taken name, or a file where a folder would go, gets
+    -2, -3 … on every part renamed (Codex, 76.1 r5, r8, r10)."""
+    root = case if _real(case) in _real(target).parents else _project_root(case)
+    try:
+        parts = target.relative_to(root).parts
+    except ValueError:
+        try:
+            parts = _real(target).relative_to(_real(root)).parts
+            root = _real(root)
+        except ValueError:
+            root, parts = target.parent, (target.name,)
+
+    def odd(x: str) -> str:
+        return _readable_name(x)
+
+    def plain(x: str) -> str:
+        return odd(x).replace("(", "-").replace(")", "-") if odd(x) != x or "(" in x or ")" in x else x
+
+    def dashed(x: str) -> str:
+        return re.sub(r"\s+", "-", plain(x))
+
+    def unschemed(x: str) -> str:  # `http:note.txt` reads as an address, not a file (Codex, round 8 of 2026-10-14)
+        return re.sub(r"^#+", "", dashed(x).replace(":", "-")).replace("#", "-") or "-"  # `#42.md` reads as an anchor (Codex, 76.1 r14)
+
+    for fn in (odd, plain, dashed, unschemed):
+        new = [fn(x) for x in parts]
+        for k in range(1, 1000):
+            named = [n if (n == o or k == 1) else (f"{Path(n).stem}-{k}{Path(n).suffix}" if i == len(new) - 1 else f"{n}-{k}")
+                     for i, (n, o) in enumerate(zip(new, parts))]
+            named = [_fit_name(n, k if n != o else 1) for n, o in zip(named, parts)]
+            cand = root.joinpath(*named)
+            rel = os.path.relpath(cand, case)
+            if rel.lower() == "none":  # `el relink <old> none` retires: no name to propose (Codex, 76.1 r16)
+                continue
+            if _real(root) not in _real(cand).parents:  # through a folder link it would leave the case (Codex, 76.1 r18)
+                continue
+            if (cand.name != target.name or named != list(parts)) and not os.path.lexists(cand) \
+                    and _reads_back_as(case, cand.name, rel) \
+                    and not any(os.path.lexists(q) and not q.is_dir() for q in cand.parents):  # a dead shortcut too (Codex, 76.1 r17)
+                return cand
+    return None
+
+def _unreadable_name(case: Path, target: Path, then: str, moving: Optional[str] = None, on_disk: bool = False) -> str:
+    """The refusal of a write that would leave a link el cannot read back — a name with `]` or a parenthesis that pairs
+    with none (L15, Codex, acceptance of 76.1: `Document ] notes.md` written, read «gone» by check; none of 6 199 files of
+    the live cases on this machine has such a name, measured 2026-12-17). Refused at the door, never written: a proof
+    el cannot find is a record that lies. The door is a rename el can read back, printed only when it is one."""
+    rel = os.path.relpath(target, case)
+    new = _readable_choice(case, target)
+    new_rel = os.path.relpath(new, case) if new is not None else ""
+    head = (f"{_shown_rel(rel)} — el cannot write a link to this name and read it back (a [ or ] that pairs with none, "
+            f"<, >, a backtick, a line break or a tab, two spaces in a row or one at an end, a parenthesis that pairs with none): a proof el cannot find would read «gone» "
+            f"— nothing was written")
+    ok = new is not None
+    inside = _real(case) in _real(target).parents
+    if on_disk:  # renamed outside el: renamed back the same way, then the door again — `then` is the old path
+        if ok:
+            make = f"mkdir -p -- {_door_word(str(new.parent))} && " if not order._exists(new.parent) else ""  # a folder
+            return (f"{head}; rename it on disk to a name el reads back: {make}mv -- {_door_word(str(target))} "  # renamed
+                    f"{_door_word(str(new))}, then el relink {_dash(then, new_rel)}{_door_word(then)} {_door_word(new_rel)}")
+        return f"{head}; rename it on disk to a name without them, then el relink {_dash(then)}{_door_word(then)} <that name>"
+    if moving is not None:  # `mv` onto the name: the same move onto a name el reads back
+        return f"{head}; el mv {_dash(moving, new_rel)}{_mv_word(moving)} {_mv_word(new_rel)}" if ok else f"{head}; move it onto a name without them"
+    if ok and inside:
+        return f"{head}; rename it first: el mv {_dash(rel, new_rel)}{_mv_word(rel)} {_mv_word(new_rel)}, then {then}"
+    if ok:  # a file of the project: el moves no file outside the case — the shell does (Codex, 76.1, round 8)
+        make = f"mkdir -p -- {_door_word(str(new.parent))} && " if not order._exists(new.parent) else ""
+        return (f"{head}; rename it first: {make}mv -- {_door_word(str(target))} {_door_word(str(new))}, "
+                f"then {then.replace('<the new name>', _door_word(new_rel))}")
+    return f"{head}; rename the file to a name without them, then {then}"
 
 
 def _reads_back(case: Path, target: Path) -> bool:
@@ -1874,12 +2013,12 @@ def _parse_evidence(case: Path, ref: str, token: str):
     the four kinds: the list is closed on purpose (the owner's word, 2026-09-14) — a kind that is
     missing arrives through `el feedback`, not through a fifth spelling. The tool checks what it can:
     a file exists in the case, a run has its arrow, owner carries no value; the truth is the owner's."""
-    token = token.strip()
-    if not token:
+    token = token.lstrip() if token.lower().lstrip().startswith("file:") else token.strip()  # a line break at
+    if not token.strip():  # the end of a file name is the name's (Codex, 76.1 r9) — the other kinds take their words trimmed
         raise StoreError(f"done takes the kind of evidence first (F20): el todo done {ref} <kind> \"what came out\" — "
                          f"four kinds: {EVIDENCE_KINDS_HELP}; a kind that is missing: el feedback \"…\" · el help evidence", 2)
     kind, _, value = token.partition(":")
-    kind, value = kind.strip().lower(), value.strip()
+    kind, typed, value = kind.strip().lower(), value, value.strip()
     if kind not in grammar.EVIDENCE_KINDS:
         raise StoreError(f"`{token}` is not a kind of evidence — done takes the kind first: el todo done {ref} <kind> \"what came out\"; "
                          f"four kinds, closed on purpose: {EVIDENCE_KINDS_HELP}; need another: el feedback \"…\" · el help evidence", 2)
@@ -1892,15 +2031,21 @@ def _parse_evidence(case: Path, ref: str, token: str):
                    "run": "run:\"python3 -m unittest → 12 OK\""}[kind]
         raise StoreError(f"{kind}: needs a value — e.g. el todo done {ref} {example} \"what came out\"", 2)
     if kind == "file":
-        value = _file_value(case, value)
-        target = _evidence_file(case, value)
+        value = _file_value(case, _as_typed(case, typed) if typed.strip() else value)  # a control character at an end is the
+        target = _evidence_file(case, value)  # name's, not a typing slip (Codex, 76.1 r9: `Note.pdf<LF>` read as `Note.pdf`)
         if target is None:
             folder = _evidence_folder(case, value)
             if folder is not None:  # a wall report, 2026-11-27: `file:artifacts/redgreen` (25 outputs) read «no such file»
                 raise StoreError(_folder_proof_refusal(case, ref, value, folder), 3)
             raise StoreError(f"file:{value} — no such file in the case or the project (paths are read from the case folder, "
                              f"then from the project root); put it there or name what you have: ref:<trace> · owner", 3)
+        target = _true_spelling(target, _project_root(case).resolve())  # as the disk spells it (Codex, 76.1 r15)
         link = f"[{target.name}]({os.path.relpath(target, case)})"
+        found = _evidence_file(case, _link_path(link))
+        if found is None or not _same_file(found, target) or not _reads_back_as(case, target.name, os.path.relpath(target, case)):
+            # el writes no link it cannot read back (L15, 2026-12-17) — nor one with a tab or another control character:
+            # the journal writes a tab as a space, and its link goes dead (Codex, acceptance of 76.1, round 4)
+            raise StoreError(_unreadable_name(case, target, f"el todo done {ref} file:<the new name> …"), 4)
         return kind, link + (f" · #{_fingerprint(target)}" if _versioned(case, target) else "")  # L8: the version done against
     if kind == "run":
         value = value.replace("->", "→")  # ASCII is accepted, the record keeps one arrow
@@ -1921,8 +2066,8 @@ def _inside_project(case: Path, value: str) -> Optional[str]:
     path when it lands inside the project, else None."""
     try:
         p = _typed_path(value)
-        p = (p if p.is_absolute() else case / p).resolve()
-        return p.relative_to(_project_root(case).resolve()).as_posix()
+        p = _real(p if p.is_absolute() else case / p)
+        return p.relative_to(_real(_project_root(case))).as_posix()
     except (ValueError, OSError):
         return None
 
@@ -2007,8 +2152,15 @@ def _expect_check(phase: grammar.Phase, items: List[grammar.Item]):
 def _link_path(proof: str) -> str:
     """The path a proof points at — its link, without el's version mark (L8)."""
     proof = grammar.split_fingerprint(proof)[0]
-    m = re.fullmatch(rf"\[[^\]]*\]\(({grammar.LINK_TARGET_SPACED})\)", proof)
-    return m.group(1) if m else proof
+    m = re.fullmatch(rf"\[{grammar.LINK_NAME}\]\(({grammar.LINK_DEST})\)", proof)
+    return _dest_path(m.group(1)) if m else proof
+
+
+def _dest_path(target: str) -> str:
+    """A link's destination as a path: `<…>` and a title taken off, a cited line or an anchor kept — the one reading of
+    `order._dest`, which every door shares (L15, 2026-12-17)."""
+    d = order._dest(target)
+    return d[0] if d else target
 
 
 _FINGERPRINTS: Dict[Tuple[str, int, int, int], str] = {}  # cleared by main.run: a file is hashed once per command
@@ -2186,12 +2338,68 @@ def _fresh_proofs(case: Path, relocated: Optional[Tuple[Path, Path]] = None) -> 
                         fresh.add((it.ref, k))
         if fresh:
             found.append((owner, fresh))
+        found += _fresh_closed_proofs(owner, relocated)
     return found
 
 
+# a proof line of a closed phase's file, as `phase close` writes it under `## Items at close` — its link from phases/
+CLOSED_PROOF_RE = re.compile(rf"^[ \t]*- file: \[{grammar.LINK_NAME}\]\(({grammar.LINK_DEST})\) · #([0-9a-f]{{8}})$")
+
+
+def _fresh_closed_proofs(owner: Path, relocated: Optional[Tuple[Path, Path]] = None) -> List[Tuple[Path, set]]:
+    """[(a closed phase's file, {line number})] — its proof lines whose file is still the version they were done against.
+    The items of a closed phase live in its file, not in TODO, and el rewrites links there as everywhere (`mv`, `relink`,
+    `rename`): a document proof whose link el rebased changed its bytes by el's hand, and the file kept the old version —
+    a closed record el itself made false (L24, Codex, acceptance of 72.1 r7). Kept by line: a rewrite changes no line count."""
+    folder = owner / "phases"
+    found = []
+    for pf in sorted(folder.glob("*.md")) if folder.is_dir() else []:
+        try:
+            lines = pf.read_text(encoding="utf-8").split("\n")
+        except (OSError, ValueError):  # not UTF-8 text: el rewrites nothing in it (Codex, round 20 of 71), nor carries
+            continue
+        keep = set()
+        for i, ln in enumerate(lines):
+            m = CLOSED_PROOF_RE.match(ln)
+            t = order.link_parts(m.group(1), pf.parent) if m else None
+            if t is None:
+                continue
+            f = pf.parent / t.path
+            if relocated is not None and not f.exists() and f.resolve() == relocated[0].resolve():
+                f = relocated[1]
+            if f.is_file() and _fingerprint(f) == m.group(2):
+                keep.add(i)
+        if keep:
+            found.append((pf, keep))
+    return found
+
+
+def _carry_closed(pf: Path, keep: set) -> None:
+    """The closed phase's proof lines `keep` names carry the version of their file now — el's rewrite, not the author's."""
+    try:
+        with open(pf, encoding="utf-8", newline="") as fh:  # its line ends as they are (Codex, 76.3 r12)
+            lines = fh.read().split("\n")
+    except (OSError, ValueError):
+        return
+    moved = False
+    for i in keep:
+        m = CLOSED_PROOF_RE.match(lines[i].rstrip("\r")) if i < len(lines) else None
+        t = order.link_parts(m.group(1), pf.parent) if m else None
+        now = _fingerprint(pf.parent / t.path) if t is not None else None
+        if now and now != m.group(2):
+            lines[i] = lines[i][:m.start(2)] + now + lines[i][m.end(2):]
+            moved = True
+    if moved:
+        store.write_file(pf, "\n".join(lines))
+
+
 def _carry_versions(fresh: List[Tuple[Path, set]], out: Outcome) -> None:
-    """After el's own rewrite: every proof that was fresh before it carries the version of its file now (L8)."""
+    """After el's own rewrite: every proof that was fresh before it carries the version of its file now (L8) — in TODO
+    and in the file of a closed phase (L24)."""
     for owner, keys in fresh:
+        if owner.is_file():  # a closed phase's file (`_fresh_closed_proofs`)
+            _carry_closed(owner, keys)
+            continue
         todo = _todo(owner, out)
         moved = False
         for p in todo.phases:
@@ -2222,6 +2430,8 @@ def _kept_copy(case: Path, path: str, was: str, taken=frozenset()) -> Optional[s
         return None
     for x in siblings[:KEPT_COPY_LOOK]:
         rel = os.path.relpath(x, case)
+        if rel.startswith(" "):  # a name el offers only as `./ name`
+            continue
         if rel in taken:  # a proof of the item's own is a claim of its own, not a kept copy (Codex acceptance, round 4)
             continue
         try:  # the door itself reads the path — `file:` strips, expands `~`, follows links, versions only case files
@@ -2250,7 +2460,7 @@ def _file_arg(path: str, case: Optional[Path] = None) -> str:
     if case is None:
         return _word(f"file:{path}")
     forms = (f"file:{path}", f"file:./{path}")  # a leading `~` is home to a reader — a person, a shell: `./~x` first
-    for token in (reversed(forms) if path.startswith("~") else forms):
+    for token in (reversed(forms) if path.startswith(("~", " ")) else forms):
         try:
             _, proof = _parse_evidence(case, "N.M", token)
         except Exception:
@@ -2297,6 +2507,7 @@ def _outside_copy_refusal(case: Path, items, proofs, outcome: str = "", tokens: 
                   and _fingerprint(case / _link_path(pr)) != fp), None)] if old is not None]
         holder = next((p for p in (_token_path(case, tok) for tok in tokens or []) if p is not None
                        and _versioned(case, p) and _fingerprint(p) == fp and _reads_back(case, p)), None) if served else None
+        named = holder is not None  # the call named it; else the item's own line holds it — said as it is (Codex, 2026-12-17)
         if holder is None and fp:  # or the item's own line whose file still holds it (Codex acceptance, round 21: an archive
             holder = next((case / _link_path(pr) for it in items for k, pr in it.evidence  # beside an unchanged file)
                            if k == "file" and grammar.split_fingerprint(pr)[1] == fp
@@ -2304,12 +2515,15 @@ def _outside_copy_refusal(case: Path, items, proofs, outcome: str = "", tokens: 
                            and _reads_back(case, case / _link_path(pr))), None)  # the same two questions as a named holder
             served = served or [(it, "") for it in items if any(k == "file" and grammar.split_fingerprint(pr)[1] == fp
                                                                for k, pr in it.evidence)]
+        if holder is not None:  # said as it is: the call named it or not, however it was found (Codex, 2026-12-17)
+            named = any(p is not None and _same_file(p, holder) for p in (_token_path(case, tok) for tok in tokens or []))
         if holder is not None:  # the version is kept in the case by a file the call names: the archive is not needed, and
             # added beside it, it would stand as a line with no version — gone when the archive is cleared away (Codex
             # acceptance, round 20). Refused with the door: the call without it.
             refs = [it.ref for it, _ in served]
+            whose = "named in the same call" if named else "the item's own proof"
             raise StoreError(f"{', '.join(refs)}: {_shown_path(src)} holds the version done against (#{fp}), and "
-                             f"{os.path.relpath(holder, case)} — named in the same call — keeps it in the case already; "
+                             f"{os.path.relpath(holder, case)} — {whose} — keeps it in the case already; "
                              f"the archive outside would stand as a line el cannot version: nothing was written", 4,
                              recovery=f"your call again without {' and '.join(_typed(case, tokens, src, proof, fp))}")
         if not served:
@@ -2606,11 +2820,11 @@ def _case_markdown(proof: str) -> bool:
 def _note_repeats_proof(note: str, proofs: List[Tuple[str, str]]) -> bool:
     """A note that is nothing but a link to a file already standing as the item's proof (2026-09-16: «Documented
     in [x](…)» above `- file: [x](…)`)."""
-    links = re.findall(rf"\]\(({grammar.LINK_TARGET_SPACED})\)", note)
+    links = [_dest_path(t) for t in re.findall(rf"\]\(({grammar.LINK_DEST})\)", note)]
     if not links:
         return False
     paths = {_link_path(pr) for k, pr in proofs if k == "file"}
-    stripped = re.sub(rf"\[[^\]]*\]\({grammar.LINK_TARGET_SPACED}\)", "", note)
+    stripped = re.sub(rf"\[{grammar.LINK_NAME}\]\({grammar.LINK_DEST}\)", "", note)
     return all(ln in paths for ln in links) and len(stripped.split()) <= 3
 
 
@@ -2636,9 +2850,9 @@ def _evidence_file(case: Path, value: str) -> Optional[Path]:
         except (OSError, ValueError):  # a folder without access, a name too long: no file el can read (Codex, round 7;
             continue  # Python 3.9's is_file raises where newer ones answer False)
         if found:
-            resolved = target.resolve()
+            resolved = _real(target)
             try:
-                resolved.relative_to(_project_root(case).resolve())
+                resolved.relative_to(_real(_project_root(case)))
             except ValueError:
                 return None
             return resolved
@@ -3652,7 +3866,7 @@ def _near_words(phase: grammar.Phase, goal: str, kind: str, what: str, goal_door
             f"el todo expect {it.ref} {_sh(words) if fixed else _q(words)} · or {goal}")
 
 
-PROOF_TARGET_RE = re.compile(r"\]\((" + grammar.LINK_TARGET_SPACED + r")\)")
+PROOF_TARGET_RE = re.compile(r"\]\((" + grammar.LINK_DEST + r")\)")
 
 
 def _file_carrier(phase: grammar.Phase, kind: str, what: str, goal_door: str = "") -> str:
@@ -3668,7 +3882,7 @@ def _file_carrier(phase: grammar.Phase, kind: str, what: str, goal_door: str = "
             continue
         for k, pr in it.evidence:
             m = PROOF_TARGET_RE.search(grammar.split_fingerprint(pr)[0]) if k == "file" else None
-            target = (m.group(1) if m else grammar.split_fingerprint(pr)[0].split(" ")[0]).strip() if k == "file" else ""
+            target = (_dest_path(m.group(1)) if m else grammar.split_fingerprint(pr)[0].split(" ")[0]).strip() if k == "file" else ""
             if target and (target == want or target.endswith("/" + want) or posixpath.basename(target) == want):
                 words = f"{it.expect} {_slot(kind, what)}".strip()
                 goal = "the goal in the item's words" + (f": {goal_door}" if goal_door else "")
@@ -8480,10 +8694,9 @@ def _readme_links(case: Path, line: str, name: str, out: Outcome) -> str:
     line). Links in backticks are examples and stay."""
     # links are found as `check` finds them: code blanked out, so a name in backticks (``[`x`](docs/x.md)``) is still a link
     # and a whole link in backticks is not (Codex, acceptance of 1.76.0) — the target is rewritten in place
-    blank = "".join(seg if not code else " " * len(seg) for seg, code in order.outside_code(line))
     fixed, dead, cuts = [], [], []
-    for m in order.LINK_RE.finditer(blank):  # the pattern `check` reads links with — one owner of the rule
-        t = order.link_parts(m.group(2), case)
+    for link in order.links(line):  # the finder `check` reads links with — one owner of the rule
+        t = order.link_parts(link.target, case)
         if t is None:
             continue
         path = t.path
@@ -8495,9 +8708,8 @@ def _readme_links(case: Path, line: str, name: str, out: Outcome) -> str:
             continue
         rel = Path(os.path.relpath(found, case)).as_posix()
         fixed.append((path, rel))
-        cuts.append((m.start(2), m.end(2), t.with_path(rel)))
-    for start, end, new in reversed(cuts):
-        line = line[:start] + new + line[end:]
+        cuts.append((link.start, link.end, t.with_path(rel, link.definition)))
+    line = order.edited(line, cuts)
     if dead:
         raise StoreError(f"README {name}: the link → {dead[0]} leads nowhere — README reads a link from the case folder "
                          f"(where the owner clicks), and el found no such file from here or from the project root either: "
@@ -9725,7 +9937,8 @@ def _folder_parts(path: str, base: Path, folder: Path) -> List[int]:
     return found
 
 
-def _rebase_case_links(text: str, base: Path, old: Path, new: Path, names: Dict[str, str]) -> Tuple[str, int]:
+def _rebase_case_links(text: str, base: Path, old: Path, new: Path, names: Dict[str, str],
+                       journal: bool = False) -> Tuple[str, int]:
     """Links in `text` (a file lying in `base`, before the move) that lead into the renamed case `old` take its new name in
     the one part of their path that names the folder — everything else stays as written: the folder keeps its place, so
     the same path with the new name leads to the same file from wherever the link lies, inside the case or out (Codex,
@@ -9734,21 +9947,11 @@ def _rebase_case_links(text: str, base: Path, old: Path, new: Path, names: Dict[
     `[<path in .cases>](…)` in `.someday/` — takes the new spelling (`names`); a name in other words is the writer's and
     stays. Returns (text, links rewritten). URLs, anchors and links in code are left alone, as `mv` leaves them."""
     real = os.path.realpath(old)
-    count = 0
-
-    def fix(m):
-        nonlocal count
-        name = m.group(1)
-        named = name
-        if name is not None and "](" in name:  # a link inside the name — an image in a link, `[![alt](img)](page)` — follows
-            named, _ = _rebase_case_links(name, base, old, new, names)  # by the same rule, whatever the outer target is: a
-            # URL or an anchor too (Codex, 72.1, r22, r23)
-        t = order.link_parts(m.group(3), base)
+    edits, count = [], 0
+    for x in order.links(text, journal):
+        t = order.link_parts(x.target, base)
         if t is None:
-            if named == name:
-                return m.group(0)
-            count += 1
-            return f"[{named}{m.group(2)}{m.group(3)}{m.group(4)}"
+            continue
         ks = _folder_parts(t.path, base, old)
         path = t.path
         if ks:
@@ -9756,16 +9959,14 @@ def _rebase_case_links(text: str, base: Path, old: Path, new: Path, names: Dict[
             for k in ks:
                 parts[k] = new.name
             path = "/".join(parts)
-        if named is not None and (ks or _leads_into(base / t.path, real)):
-            named = names.get(named) or next((v + named[len(q):] for q, v in names.items() if named.startswith(q + "/")),
-                                             named)
-        if path == t.path and named == name:
-            return m.group(0)
-        count += 1
-        return f"{'' if name is None else '[' + named}{m.group(2)}{t.with_path(path)}{m.group(4)}"
-
-    text = "".join(seg if code else NAMED_TARGET_RE.sub(fix, seg) for seg, code in order.outside_code(text))
-    return text, count
+        name = text[slice(*x.name)] if x.name else None
+        named = name
+        if name is not None and (ks or _leads_into(base / t.path, real)):
+            named = names.get(name) or next((v + name[len(q):] for q, v in names.items() if name.startswith(q + "/")), name)
+        edits += [(x.start, x.end, t.with_path(path, x.definition))] if path != t.path else []
+        edits += [(*x.name, named)] if named != name else []
+        count += path != t.path or named != name
+    return order.edited(text, edits), count
 
 
 def _leads_into(p: Path, real: str) -> bool:
@@ -9929,8 +10130,11 @@ def _rename_owned(c: Path, name: str, text: str, old: Path, new: Path, names: Di
     wrote before 1.31.0 and an item's `— after: <case>` (F19). A bare name is the parent's to read — another case with a
     child of the same folder name means its own child (Codex, acceptance of 72.1, r27): only the parent's file changes."""
     plain = grammar.mend_cuts(text) if name == "JOURNAL.md" else text  # a link el once cut is found whole (2026-10-15)
-    full, n = _rebase_case_links(plain, c, old, new, names)
-    bare, _ = _rebase_case_links(plain, c, old, new, {})
+    parts = order.journal_parts(plain) if name == "JOURNAL.md" else [plain]  # the journal event by event, as Order reads it
+    event = name == "JOURNAL.md"
+    full_parts = [_rebase_case_links(part, c, old, new, names, event) for part in parts]  # (Codex, acceptance of 76: a backtick
+    full, n = "".join(x for x, _ in full_parts), sum(k for _, k in full_parts)  # left open crossed into the next event)
+    bare = "".join(_rebase_case_links(part, c, old, new, {}, event)[0] for part in parts)
     link = _case_link(new.name, _is_project(c))
     subs = []
     if name == "README.md":  # the child's `parent:` and the parent's `ждёт:`, as bare names
@@ -10147,12 +10351,7 @@ def case_rename(root: Path, case: Path, name: str, by: Optional[str], said: str)
                         left_inside.append(f)
                     continue
                 try:
-                    with f.open(encoding="utf-8", newline="") as fh:  # its line endings as written
-                        text = fh.read()
-                except UnicodeDecodeError:  # not UTF-8: written back it would lose its bytes — named when it names the
-                    if spelled in _read_loose(f):  # old place (Codex, acceptance of 72.1, r18)
-                        left_inside.append(f)
-                    continue
+                    text = store.read_doc(f)
                 except OSError:
                     continue
                 if spelled not in text.lower():
@@ -10197,11 +10396,7 @@ def case_rename(root: Path, case: Path, name: str, by: Optional[str], said: str)
         sd_away = sd.is_symlink() or (sd.is_dir() and not _leads_into(sd, os.path.realpath(root.parent)))  # a link:
         for f in sorted(sd.glob("*.md")) if sd.is_dir() else []:  # its files are not the project's (Codex, 72.1, r13)
             try:
-                text = f.read_text(encoding="utf-8")
-            except UnicodeDecodeError:  # not UTF-8: named when it names the old place, never written (r19)
-                if spelled in _read_loose(f):
-                    left_inside.append(f)
-                continue
+                text = store.read_doc(f)
             except OSError:
                 continue
             if spelled not in text.lower():
@@ -10569,52 +10764,121 @@ def _wall_head(w: dict) -> str:
     return first[:110]
 
 
-# ---- mv: a file moves, its links follow -----------------------------------------------------------
-# a link target as order.LINK_RE reads it, with the name before it when it has one — mv and relink rename a name that
-# spelled the old file (feedback 2026-10-15: `[old-long.pdf](evidence/short.pdf)` named a file that is not there)
-NAMED_TARGET_RE = re.compile(rf"(?:\[((?:[^\[\]\n]|\[[^\[\]\n]*\])*))?(\]\()({grammar.LINK_TARGET})(\))")
+
+class _TakenOver(Exception):
+    """A link that after the move would name another file, whatever form it is written in: `meant` and `taker`, the two files."""
+
+    def __init__(self, meant: Path, taker: Path):
+        super().__init__(f"{meant} · {taker}")
+        self.meant, self.taker = meant, taker
+
+
+def _in_place(files) -> Callable[[Path], bool]:
+    """The disk as it would be with `files` still lying there — the one `mv` moves, the one relink finds gone."""
+    return lambda p: order._exists(p) or _real(p) in files
 
 
 def _rewrite_links(text: str, base: Path, src: Optional[Path] = None, dst: Optional[Path] = None,
-                   new_base: Optional[Path] = None, names: bool = True):
+                   new_base: Optional[Path] = None, names: bool = True, journal: bool = False,
+                   spelled: frozenset = frozenset(), arrives: bool = False):
     """Markdown link targets in `text` (a file living in `base`) that resolve to `src` now point at
     `dst`; when the text itself moves (`new_base`), every relative target is re-based as well —
     with `src` omitted that is all it does (a line copied from TODO into phases/). A link whose name
     spells the old file — its file name, as `done` writes it, or its path as written — takes the new
     one (`names`); a name in other words is the writer's and stays.
-    Returns (text, number of links rewritten). URLs and anchors are left alone."""
-    import os
-    count = 0
+    Returns (text, number of links rewritten). URLs and anchors are left alone.
 
-    def fix(m):
-        nonlocal count
-        name = m.group(1)
-        # the moved file is named whole (`a:1.md`) or with a cited line cut off (`code.md:3`): either reading that is
-        # the moved file moves; else the reading the file system confirms (Codex, acceptance of 1.89.0)
-        readings = order.link_readings(m.group(3))
-        if readings and order._exists(base / readings[0].path):  # a file named so whole is there: the link means it, and
-            readings = readings[:1]  # only its own move takes it (Codex: `a.md:7` beside `a.md` followed `a.md`)
-        hit = next((r for r in readings if src is not None and (base / r.path).resolve() == src.resolve()), None)
-        t = hit or order.link_parts(m.group(3), base)
+    What a link names changes by the move alone: it is read as the files lay before, written, and read again as they lie
+    after — a link to a third file too, when `dst` arrives beside it under a name that link spells (Codex, 76.3 r26–r27:
+    `Final.md (Published)`, a caption before the move, was a neighbour's name after it). No form reads back — _TakenOver."""
+    edits, count = [], 0
+    moved = ({_real(src)} | spelled) if src is not None else set()  # `spelled`: the same file in other letters' case
+    home = new_base or base
+    spot = _real(dst.parent) / dst.name if dst is not None else None
+
+    def is_dst(p: Path) -> bool:
+        return spot is not None and p.name == spot.name and _real(p.parent) / p.name == spot
+
+    def before(p: Path) -> bool:
+        return (order._exists(p) and not (arrives and is_dst(p))) or (bool(moved) and _real(p) in moved)
+
+    def after(p: Path) -> bool:
+        return is_dst(p) or (order._exists(p) and not (moved and _real(p) in moved))
+
+    for x in order.links(text, journal):
+        t = order.link_parts(x.target, base, before)
         if t is None:  # a URL, a scheme, an anchor here
-            return m.group(0)
-        path = t.path
-        resolved = (base / path).resolve()
-        if hit is not None:
-            new = os.path.relpath(dst, new_base or base)
-            if names and name in (src.name, path) and src.name != dst.name:
-                name = dst.name if name == src.name else new  # the name spelled the file: it follows the file
-        elif new_base is not None and new_base.resolve() != base.resolve():
-            new = os.path.relpath(resolved, new_base.resolve())
+            continue
+        name = _plain_name(text[slice(*x.name)]) if x.name else None
+        hit = bool(moved) and _real(base / t.path) in moved
+        if hit:
+            new = os.path.relpath(dst, home)
+        elif new_base is not None and _real(new_base) != _real(base):
+            new = os.path.relpath(_real(base / t.path), _real(new_base))
         else:
-            return m.group(0)
-        if new == path:
-            return m.group(0)
-        count += 1
-        return f"{'' if name is None else '[' + name}{m.group(2)}{t.with_path(new)}{m.group(4)}"
+            new = t.path
+        if new == t.path:
+            now = order.link_parts(x.target, home, after) if moved else t
+            if now is not None and (now.path, now.tail, now.title) == (t.path, t.tail, t.title):
+                continue
+        form = t.with_path(new, x.definition, home, after)
+        if moved:
+            now = order.link_parts(form, home, after)
+            if (now is not None and after(home / new) and after(home / now.path)  # a link that names no file loses none
+                    and _real(home / now.path) != _real(home / new)):
+                raise _TakenOver(home / new, home / now.path)
+        if hit and names and name in (src.name, t.path) and src.name != dst.name:  # the name spelled the file: it follows it
+            follows = _written_name(dst.name if name == src.name else new, form)
+            edits += [(*x.name, follows)] if follows is not None else []
+        if form != x.target:
+            edits.append((x.start, x.end, form))
+            count += 1
+    return order.edited(text, edits), count
 
-    text = "".join(seg if code else NAMED_TARGET_RE.sub(fix, seg) for seg, code in order.outside_code(text))
-    return text, count
+
+def _taken_over(case: Path, e: _TakenOver, old: str, new: str, verb: str) -> str:
+    """The refusal of a move after which a link would name another file: `Final.md#part.md` is a section of `Final.md` and
+    a file beside it. The longer name is the odd one; renamed, each link says one thing."""
+    odd = max((e.meant, e.taker), key=lambda p: len(p.name))
+    odd_rel, dst = os.path.relpath(odd, case), case / new
+    cand = _readable_choice(case, odd)
+    head = (f"{_shown_rel(os.path.relpath(e.taker, case))} lies beside {_shown_rel(os.path.relpath(e.meant, case))}: a link to one "
+            f"would read as the other — nothing was changed")
+    if cand is None:
+        return f"{head}; give one of them another name, then the same el {verb}"
+    cand_rel = os.path.relpath(cand, case)
+    if verb == "mv" and os.path.normpath(odd) == os.path.normpath(dst):
+        return f"{head}; el mv {_dash(old, cand_rel)}{_mv_word(old)} {_mv_word(cand_rel)}"
+    then = cand_rel if os.path.normpath(odd) == os.path.normpath(dst) else new
+    word = _mv_word if verb == "mv" else _door_word
+    if _real(case) in _real(odd).parents:
+        first = f"el mv {_dash(odd_rel, cand_rel)}{_mv_word(odd_rel)} {_mv_word(cand_rel)}"
+    else:
+        first = f"mv -- {_door_word(str(odd))} {_door_word(str(cand))}"
+    return f"{head}; rename it first: {first}, then el {verb} {_dash(old, then)}{word(old)} {word(then)}"
+
+
+def _plain_name(name: str) -> str:
+    return re.sub(r"\\([\[\]`])", r"\1", name)  # the name as it is read, the escapes `_written_name` put in taken off
+
+
+def _written_name(name: str, target: str) -> Optional[str]:
+    """`name` in the form that stands before `](target)` as one link's name — as it is, else with its brackets and backticks
+    escaped; None when neither reads back, and the old name stays. Written and read by the finder, as a target is (Codex,
+    76.3 r17: the label followed a file onto `Source ] May.md`, and `el facts` lost the document)."""
+    for form in (name, re.sub(r"([\[\]`])", r"\\\1", name)):
+        found = order.links(f"[{form}]({target})")
+        if len(found) == 1 and found[0].name == (1, 1 + len(form)) and found[0].target == target:
+            return form
+    return None
+
+
+def _names_one_of(target: str, base: Path, files) -> Optional[order.Target]:
+    """`target` as Order reads it, were `files` — the one moved, the one gone — still in their place; None when it names
+    another file. One reader for both: a second list of readings here chose `Minutes.md` in a link to the live
+    `Minutes.md#2.md#agenda` (Codex, acceptance of 1.89.0 and 76.3, round 26)."""
+    t = order.link_parts(target, base, _in_place(files))
+    return t if t is not None and _real(base / t.path) in files else None
 
 
 TODO_EXPECT_LINE_RE = re.compile(r"^\s*- expect: ")  # an item's expect (F22)
@@ -10957,14 +11221,32 @@ def _rewrite_slots(text: str, case: Path, src: Path, dst: Path, where: Optional[
     return "".join(ln + end for ln, end in zip(lines, ends)), count
 
 
+def _as_typed(case: Path, given: str) -> str:
+    """A typed path without the spaces a hand left around it — unless a file is called so: they are its own
+    then, and the trimmed name is another file (Codex, 76.1 r20, r22: `Report.pdf ` recorded the plain `Report.pdf`, and
+    ` Evidence/Report.pdf` the one in `Evidence`). The doors print a name that begins with a space as `./ name`."""
+    bare = given.strip(" ")
+    for whole in dict.fromkeys((given, given.lstrip(" "), given.rstrip(" "))):
+        for base in (case, Path.cwd(), _project_root(case)) if whole != bare else ():
+            try:
+                if os.path.lexists(base / whole):
+                    return whole
+            except (OSError, ValueError):
+                continue
+    return bare
+
+
+_real = order.real
+
+
 def _case_path(case: Path, given: str) -> str:
     """A path as the agent typed it — case-relative (`docs/x.md`), repo-relative from tab completion
     (`.cases/<case>/docs/x.md`), or absolute — normalised to the case (feedback 2026-09-16: tab completion
     from the repo root expands `.cases/<case>/…`, and `mv` refused a valid file). Outside the case the text
     comes back as given, so the refusal that follows names it."""
-    raw = given.strip()
-    if not raw:
-        return raw
+    raw = _as_typed(case, given)  # spaces only: a line break or a tab at an end is part of the name, refused where it must be
+    if not raw.strip():  # (Codex, 76.1 r9: `mv` onto `Final.md<LF>` moved onto `Final.md`, a name not asked for)
+        return raw.strip()
     trailing = raw.endswith("/")
     cand = _typed_path(raw)
     if not cand.is_absolute():
@@ -10983,13 +11265,35 @@ def _case_path(case: Path, given: str) -> str:
         return raw
 
 
+def _same_spelled(a: Path, b: Path) -> bool:
+    """One file named by two spellings of one name — another letters' case, another Unicode form — on a disk that takes
+    both (macOS; Codex, 76.1 r15: `docs/quarterly report.pdf` moved, the proof of `docs/Quarterly Report.pdf` left)."""
+    import unicodedata
+    x, y = (unicodedata.normalize("NFC", str(_real(p))).casefold() for p in (a, b))
+    return x == y and _same_file(a, b)
+
+
+def _true_spelling(p: Path, root: Path) -> Path:
+    """`p` as the disk spells it below `root` — the name a link must carry to be found where letters' case counts."""
+    import unicodedata
+    fold = lambda x: unicodedata.normalize("NFC", x).casefold()  # noqa: E731
+    try:
+        at = root
+        for part in p.relative_to(root).parts:
+            names = os.listdir(at) if part != ".." else [part]
+            at = at / (part if part in names else next((n for n in names if fold(n) == fold(part)), part))
+        return at if at != p and _same_file(at, p) else p
+    except (OSError, ValueError):
+        return p
+
+
 def mv(case: Path, old: str, new: str) -> Outcome:
     """Move or rename a file inside the case and rewrite every markdown link to it — in the three
     owned files (through the stamp door) and in the case's own documents — so the map stays true
     (feedback 2026-09-03: one folder split broke 33 links, found only by a hand-written checker).
     An action, not an event: git keeps the history."""
     out = Outcome()
-    old, new = _case_path(case, old), _case_path(case, new)
+    asked, old, new = new, _case_path(case, old), _case_path(case, new)
     src = (case / old)
     try:
         is_file = src.is_file()
@@ -11000,16 +11304,26 @@ def mv(case: Path, old: str, new: str) -> Outcome:
                          f".cases/<case>/… and absolute paths inside the case are accepted too)", 4)
     if src.name in store.FILES and src.parent == case:
         raise StoreError(f"{src.name} is one of the three case files — it does not move (L3)", 2)
+    if asked != asked.strip(" ") and new == asked.strip(" "):  # never another name than the one asked for (Codex, 76.1 r21–22)
+        raise StoreError(f"`{asked}` has a space at an end — {new} is another name: nothing was moved; without "
+                         f"it: el mv {_dash(old, new)}{_mv_word(old)} {_mv_word(new)}", 2)
+    src = _true_spelling(src, case)
     dst = case / new
     if new.endswith("/") or dst.is_dir():
         dst = dst / src.name
     for p in (src, dst):
-        if case.resolve() not in p.resolve().parents:
+        if _real(case) not in _real(p).parents:
             raise StoreError("mv works inside the case folder only", 2)
     if dst.exists():
         raise StoreError(f"{dst.relative_to(case)} already exists — mv never overwrites", 4)
     old_rel, new_rel = src.relative_to(case).as_posix(), dst.relative_to(case).as_posix()
+    if not _reads_back_as(case, dst.name, new_rel) and any(_same_spelled(p, src) for p in _proof_files(case)):
+        # a proof's line would name a file el cannot find (L15, Codex, acceptance of 76.1: `mv` onto `c (draft.md` left the
+        # TODO line behind) — refused before anything moves; a promise or a plain link keeps its own way: it stays as
+        # written and is named (batch 71) — only a proof makes a done item claim a file that is not there
+        raise StoreError(_unreadable_name(case, dst, "", moving=old_rel), 4)
     aliases = _slot_aliases(case, src)  # asked of the file system while the file still lies at its old path
+    spelled = frozenset(f for _, f in _links_as_read(case) if f != _real(src) and _same_spelled(f, src))
     touched: List[str] = []
     fresh = _fresh_proofs(case)  # L8: el's rewrites below are not a change of content
     # 1. the moved file's own links follow it — when it is markdown; a pdf, an image, a script moves
@@ -11018,10 +11332,7 @@ def mv(case: Path, old: str, new: str) -> Outcome:
     store.make_dirs(dst.parent)  # a refusal takes the folders it made away again
     body = None
     if src.suffix.lower() == ".md":
-        try:
-            body = src.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            out.warn(f"{old_rel} is not UTF-8 text — moved as is, links inside it (if any) untouched")
+        body = store.read_doc(src)
     store.remember(src)
     store.remember(dst)
     n = 0
@@ -11029,16 +11340,21 @@ def mv(case: Path, old: str, new: str) -> Outcome:
         if body is None:
             src.replace(dst)
         else:
-            body, n = _rewrite_links(body, src.parent, src, dst, new_base=dst.parent)
-            dst.write_text(body, encoding="utf-8")
+            body, n = _rewrite_links(body, src.parent, src, dst, new_base=dst.parent, spelled=spelled, arrives=True)
+            dst.write_bytes(body.encode("utf-8", "surrogateescape"))
             src.unlink()
+    except _TakenOver as e:
+        raise StoreError(_taken_over(case, e, old_rel, new_rel, "mv"), 4) from None
     except OSError as e:  # a rename does not say which side the system refused: the move is named whole
         if e.errno in store.DENIED:
             raise store.denied(src, e, to=dst) from None
         raise
     if n:
         touched.append(f"{new_rel} ({n} of its own)")
-    touched += _follow_links(case, src, dst, out, skip=dst, aliases=aliases)
+    try:
+        touched += _follow_links(case, src, dst, out, skip=dst, aliases=aliases, spelled=spelled, arrives=True)
+    except _TakenOver as e:
+        raise StoreError(_taken_over(case, e, old_rel, new_rel, "mv"), 4) from None
     _carry_versions(fresh, out)
     if "README.md" not in " ".join(touched):
         _refresh_readme(case, out)  # Links follow the files
@@ -11059,32 +11375,39 @@ def relink(case: Path, old: str, new: str) -> Outcome:
     as Order prints it — from the case — and from here and from the project root (the polygon,
     2026-10-08: two agents tried both forms of a dead `.howto` link and met «inside the case folder only»)."""
     out = Outcome()
-    retire = new.strip().lower() == "none"
+    retire = new.strip(" ").lower() == "none" and _as_typed(case, new) == new.strip(" ")  # a file called `none<LF>` is a file (Codex, 76.1 r11)
     cited = order._LINE_TAIL_RE.match(old.strip())
+    if any(words == old for words, _ in _links_as_read(case)):  # the very words of a link: the name ends so (Codex, 76.5 r21)
+        cited = None
     if cited and not any(p.exists() for p in _relink_places(case, old.strip())):
         # `el relink docs/old.py:12 docs/new.py` — the line is a link's tail, not the file (Codex, acceptance of 1.89.0:
         # «no links pointed at it» while `[x](old.py:12)` stayed): read as the file; every link keeps its own line
         out.say(f"`{old.strip()}` read as {cited.group('path')} — a cited line ({cited.group('tail')}) is a link's tail, "
                 f"each link keeps its own")
         old = cited.group("path")
-    src = _relink_source(case, old)
-    shown = Path(os.path.relpath(src, case)).as_posix()
+    srcs, named = _relink_choice(case, old, retire)
+    src, shown = srcs[0], _shown_rel(named)
     if src.is_dir():
-        raise StoreError(f"{shown} is a folder — relink mends links to a file; a folder moved: el mv old/ new/", 2)
+        raise StoreError(f"{shown} is a folder — relink mends links to a file: give each file the links name, "
+                         f"el relink {_dash(named)}{_door_word(named.rstrip('/'))}/<file> <where it is now>", 2)  # `el mv` moves no folder (Codex, 76 r7)
     if src.exists():
+        inside = _real(case) in _real(src).parents  # `el mv` moves files of the case only
         raise StoreError(f"{shown} exists — a link to it is not dead; " + (
-            "to retire the links delete or move the file first" if retire else f"to move it and rewrite the links in one go: el mv {old} {new}"), 4)
+            "to retire the links delete or move the file first" if retire else
+            f"to move it and rewrite the links in one go: el mv {_dash(named, new)}{_mv_word(named)} {_mv_word(new)}" if inside else
+            "a file of the project: move it, then the same relink"), 4)
     if retire:
         before = stamp.split(store.read(case, "README.md"))[0] if store.file_path(case, "README.md").exists() else ""
-        drawn = before.count(f"]({shown})") - _links_drawn(case, before).count(f"]({shown})") if before else 0
+        drawn = before.count(f"]({named})") - _links_drawn(case, before).count(f"]({named})") if before else 0
         fresh = _fresh_proofs(case, None)
-        touched = _follow_links(case, src, None, out)
+        touched = [t for gone_file in srcs for t in _follow_links(case, gone_file, None, out)]
         _carry_versions(fresh, out)
         if "README.md" not in " ".join(touched):
             _refresh_readme(case, out)
         n = sum(int(t.rsplit("(", 1)[1].rstrip(")").split()[0]) for t in touched) if touched else 0
         gone = " · README Links: the line el drew from its summary went with the file" if drawn > 0 else ""
-        out.say(f"retired: {shown} — {n} link(s) now literal text `[name]({shown})`" + (
+        many = f", {len(srcs)} gone files read so" if len(srcs) > 1 else ""
+        out.say(f"retired: {shown} — {n} link(s) now literal text `[name]({shown})`{many}" + (
             f": {', '.join(touched)}" if touched else (" (no written link pointed at it)" if drawn > 0 else
                                                       " (none pointed at it)")) + gone)
         return out
@@ -11092,10 +11415,18 @@ def relink(case: Path, old: str, new: str) -> Outcome:
     if dst is None:
         raise StoreError(f"{new} is not a file of the project (paths as Order prints them, from the case: docs/x.md, "
                          f"../../.howto/x.md) — relink points the links at a file that exists; gone for good or an example: "
-                         f"el relink {old} none", 4)
-    relocated = (src, dst) if case.resolve() in src.parents and case.resolve() in dst.parents else None
+                         f"el relink {_dash(old)}{_door_word(old)} none", 4)
+    dst_rel = Path(os.path.relpath(dst, case)).as_posix()
+    if not _reads_back_as(case, dst.name, dst_rel) and _real(src) in _proof_files(case):
+        # a proof's line would name a file el cannot find — the file was renamed on disk to such a name (Codex,
+        # acceptance of 76.1, round 2: `Document ] notes.md`, relink exited 0, check F20, close refused)
+        raise StoreError(_unreadable_name(case, dst, old, on_disk=True), 4)
+    relocated = (src, dst) if _real(case) in src.parents and _real(case) in dst.parents else None
     fresh = _fresh_proofs(case, relocated)  # L8: el's rewrites below are not a change of content
-    touched = _follow_links(case, src, dst, out)
+    try:
+        touched = _follow_links(case, src, dst, out)
+    except _TakenOver as e:
+        raise StoreError(_taken_over(case, e, old, dst_rel, "relink"), 4) from None
     _carry_versions(fresh, out)
     if "README.md" not in " ".join(touched):
         _refresh_readme(case, out)
@@ -11107,88 +11438,140 @@ def relink(case: Path, old: str, new: str) -> Outcome:
 def _relink_places(case: Path, given: str) -> List[Path]:
     """Where a path the agent typed may lie, inside the project: an absolute or case-qualified path (`.cases/<case>/x`)
     is one place; a relative one is read from the case (as Order prints it), from here and from the project root."""
-    project = _project_root(case).resolve()
-    raw = given.strip()
+    project = _real(_project_root(case))
+    raw = _as_typed(case, given)  # a line break at an end is the name's (Codex, 76.1 r10)
     p = _typed_path(raw)
     if p.is_absolute():
-        found = [p.resolve()]
+        found = [_real(p)]
     else:
         norm = _case_path(case, raw)
-        found = [(case / norm).resolve()] if norm != raw else list(dict.fromkeys(
-            c.resolve() for c in (case / p, Path.cwd() / p, project / p)))
+        found = [_real(case / norm)] if norm != raw else list(dict.fromkeys(
+            _real(c) for c in (case / p, Path.cwd() / p, project / p)))
     return [c for c in found if c == project or project in c.parents]
 
 
-def _relink_source(case: Path, given: str) -> Path:
-    """The one dead target `given` names. Read two ways (from the case, from the project), the link of this case decides;
-    two linked readings are refused, never both rewritten (Codex, 2026-10-08: an explicit path rewrote another file's links)."""
-    places = _relink_places(case, given)
-    if not places:
-        raise StoreError(f"{given} leads outside the project — relink mends links to files of this project", 2)
-    if len(places) == 1:
-        return places[0]
-    targets = set(_case_link_targets(case))
-    linked = [c for c in places if c in targets]
-    if len(linked) > 1:
-        forms = " · ".join(str(c) for c in linked)
-        raise StoreError(f"{given} names {len(linked)} files the links of this case point at: {forms} — give the one you "
-                         f"mean as an absolute path: el relink <path> …", 2)
-    return linked[0] if linked else places[0]  # no link decides: the reading from the case, as Order prints it
+def _relink_choice(case: Path, given: str, retire: bool) -> Tuple[List[Path], str]:
+    """(the file or files `given` names for relink, how to show them) — one choice over every reading of the typed path that
+    a link of this case makes: from the case, from here, from the project, and the very words a link is written in, from the
+    folder of the document that holds it — that is how Order prints a target (Codex, 76.5: seven rounds of separate
+    branches, each leaving a pair of readings unasked). relink is the door of dead links, so the gone files decide: to
+    retire, all of them; to point elsewhere, the one — two are asked for by absolute path. A path outside the project is
+    taken when a link names it: the rewrite touches this case's links only."""
+    links = _links_as_read(case)  # as Order reads them: one quoted in code is an example (Codex, 76.5 r13)
+    linked = {file for _, file in links}
+    named = {file for words, file in links if words == given} or {file for words, file in links if words == given.strip(" ")}
+    typed = given.strip(" ")
+    if given != typed and named:  # the words with their outer space are a link's own: ` old.pdf` (Codex, 76.5 r11)
+        readings = named
+    else:
+        readings = named | set(_relink_places(case, given))
+        p = _typed_path(typed)
+        if p.is_absolute():
+            try:
+                readings |= {_real(p)}
+            except (OSError, RuntimeError, ValueError):
+                pass
+    readings &= linked
+    gone = sorted(r for r in readings if not order._exists(r))
+    if gone and (retire or len(gone) == 1):
+        inside = len(gone) == 1 and _real(_project_root(case)) in gone[0].parents
+        return gone, Path(os.path.relpath(gone[0], case)).as_posix() if inside else given
+    if gone:
+        raise StoreError(f"{typed} names {len(gone)} files the links of this case point at, {len(gone)} gone files: "
+                         f"{' · '.join(map(str, gone))} — give the one you mean as an absolute path: el relink <path> …", 2)
+    alive = sorted(readings)
+    if len(alive) == 1:  # the file a link names, not another of the same spelling (Codex, 76.5 r14): said by its own path
+        return alive, Path(os.path.relpath(alive[0], case)).as_posix()
+    if alive:  # the words name files that exist: nothing of them is dead
+        raise StoreError(f"{typed} is written in links to {len(alive)} file(s) that exist: {' · '.join(map(str, alive))} — "
+                         f"relink mends dead links; to move a file and rewrite its links in one go: "
+                         f"el mv <its path from the case> <new path>", 4)
+    src = _relink_source(case, given)
+    return [src], Path(os.path.relpath(src, case)).as_posix()
 
 
-def _case_link_targets(case: Path) -> List[Path]:
-    """Every resolved target the case's own files point at — the three files and its documents and phase files."""
-    found: List[Path] = []
+def _links_as_read(case: Path) -> List[Tuple[str, Path]]:
+    """[(the path as a link of this case writes it, the file it names)] — every link of the three files and of the case's
+    documents, read as Order reads them, each from the folder of the document that holds it."""
+    texts = []
     for name in ("README.md", "TODO.md", "JOURNAL.md"):
         try:
-            found += order._link_targets(stamp.split(store.read(case, name))[0], case, case)
+            body = stamp.split(store.read(case, name))[0]
         except (StoreError, OSError):
             continue
+        event = name == "JOURNAL.md"  # a link an old el cut across two lines is read whole, as Order reads it (Codex, 76.5 r18)
+        texts += [(part, case, event) for part in (order.journal_parts(grammar.mend_cuts(body)) if event else [body])]
     for f in store.case_files(case, ".md"):
-        rel = f.relative_to(case)
         if f.parent == case and f.name in store.FILES:
             continue
         try:
-            found += order._link_targets(f.read_text(encoding="utf-8", errors="ignore"), f.parent, case)
-        except OSError:
+            texts.append((store.read_doc(f), f.parent, False))
+        except (OSError, ValueError):
             continue
+    found = []
+    for text, base, journal in texts:
+        for target in order.link_targets_as_written(text, journal):
+            t = order.link_parts(target, base)
+            try:
+                found += [(t.path, _real(base / t.path))] if t is not None else []
+            except (OSError, RuntimeError, ValueError):
+                continue
     return found
 
 
-FULL_LINK_RE = re.compile(rf"\[([^\]\n]*)\]\(({grammar.LINK_TARGET})\)")
+def _relink_source(case: Path, given: str) -> Path:
+    """The file `given` names when no link of the case does: read from the case, as Order prints a path."""
+    places = _relink_places(case, given)
+    if not places:
+        raise StoreError(f"{given} leads outside the project — relink mends links to files of this project", 2)
+    return places[0]
 
 
-def _retire_links(text: str, base: Path, src: Path):
-    """Every markdown link in `text` (living in `base`) that resolves to `src` becomes inline code —
-    the words stay, the claim of a file goes. Returns (text, count). A link is found as the dead-link scan finds it — its
-    `](` outside code — so a name in backticks (``[`gone`](docs/gone.md)``) is retired too, its inner backticks dropped so
-    the whole link is one stretch of code (2026-11-06: Order named such a link and `relink … none` could not reach it)."""
-    count = 0
-    code_at = set()
-    at = 0
-    for seg, code in order.outside_code(text):
-        if code:
-            code_at.update(range(at, at + len(seg)))
-        at += len(seg)
+def _literal(words: str, taken: frozenset = frozenset()) -> str:
+    """`words` as one code span, every character kept — a backtick inside too: the fence is the shortest run the words do
+    not hold, which is all CommonMark asks. One longer than the longest made three at the start of a line, a block fence to
+    a reader, and hid the rest of the document with its links (Codex, 76.5 r12; my own edge of round 5). `taken`: runs that
+    stand around, one of which would pair with the fence."""
+    runs = {len(x) for x in re.findall(r"`+", words)} | taken
+    fence = "`" * next(n for n in range(1, len(runs) + 2) if n not in runs)
+    pad = " " if words.startswith("`") or words.endswith("`") else ""
+    return f"{fence}{pad}{words}{pad}{fence}"
 
-    def fix(m):
-        nonlocal count
-        target = m.group(3)
-        if m.start(2) in code_at or m.group(1) is None:
-            return m.group(0)
-        readings = order.link_readings(target)
-        if readings and order._exists(base / readings[0].path):
-            readings = readings[:1]
-        if not any((base / r.path).resolve() == src.resolve() for r in readings):
-            return m.group(0)
-        count += 1
-        return f"`[{m.group(1).replace('`', '')}]({target})`"
 
-    return NAMED_TARGET_RE.sub(fix, text), count
+def _retire_links(text: str, base: Path, src: Path, journal: bool = False):
+    """Every link and definition in `text` (living in `base`) that names `src` becomes inline code — the words stay, the
+    claim of a file goes. Returns (text, count). A link whose name holds another link keeps the name — the picture of
+    `[![preview](preview.png)](report.pdf)` is a link of its own — and only its `(target)` goes literal; so does that of a
+    fragment `](path)` with no name before it, which Order counts all the same. Two code spans never touch: a backtick beside
+    a new one gets a space between them, or the two would read as one run (Codex, 76.5, rounds 12–13)."""
+    found = order.links(text, journal)
+    gone = {_real(src)}
+    edits = []
+    for x in found:
+        if _names_one_of(x.target, base, gone) is None:
+            continue
+        holds = x.name is not None and any(x.name[0] <= y.start < x.name[1] for y in found)
+        a, b = (x.start - 1, x.end + 1) if not x.definition and (x.name is None or holds) else x.whole
+        edits.append((a, b))
+    if not edits:
+        return text, 0
+    stay = [x.target for x in found if not any(a <= x.start < b for a, b in edits)]
+    around = frozenset(len(x) for x in re.findall(r"`+", text))
+    for taken in (frozenset(), around):  # written, then read: a backtick left open before the link would pair with the new
+        out, at = "", 0  # fence and leave the link standing (Codex, 76.5 r19) — then a fence no run of the text equals
+        for a, b in sorted(edits):
+            out += text[at:a]
+            out += (" " if out.endswith(("`", "\\")) else "") + _literal(text[a:b], taken) + (" " if text[b:b + 1] == "`" else "")
+            at = b
+        out += text[at:]
+        if [x.target for x in order.links(out, journal)] == stay:
+            break
+    return out, len(edits)
 
 
 def _follow_links(case: Path, src: Path, dst: Optional[Path], out: Outcome, skip: Optional[Path] = None,
-                  aliases: Optional[Dict[str, Tuple[Path, bool]]] = None) -> List[str]:
+                  aliases: Optional[Dict[str, Tuple[Path, bool]]] = None, spelled: frozenset = frozenset(),
+                  arrives: bool = False) -> List[str]:
     """Every link to `src` in the case now points at `dst` (or, with `dst` None, is retired into
     literal text): every other markdown file of the case except `skip` (a moved file, already rewritten)
     and the legacy archive first — the phase files hold the goals the TODO and README doors draw from —
@@ -11203,7 +11586,7 @@ def _follow_links(case: Path, src: Path, dst: Optional[Path], out: Outcome, skip
         if dst is None:
             return _retire_links(text, base, src)
         orig = text
-        text, n = _rewrite_links(text, base, src, dst, names=names)
+        text, n = _rewrite_links(text, base, src, dst, names=names, spelled=spelled, arrives=arrives)
         text, k = _rewrite_slots(text, case, src, dst, where, kept, orig=orig, aliases=aliases)  # a promise follows
         return text, n + k
 
@@ -11223,11 +11606,19 @@ def _follow_links(case: Path, src: Path, dst: Optional[Path], out: Outcome, skip
         try:
             with p.open(encoding="utf-8", newline="") as fh:  # its line endings as written — CRLF stays (round 21)
                 text = fh.read()
-        except UnicodeDecodeError:  # read with its bad bytes dropped and written back, it lost them (Codex, round 20):
-            out.warn(f"{rel.as_posix()} is not UTF-8 text — its links and promises are left as they are")  # never
-            continue  # rewritten without them
-        except FileNotFoundError:  # a link left dead (by this very move, too): nothing there to rewrite (round 22)
+        except UnicodeDecodeError:  # its links are rewritten byte for byte — the bytes UTF-8 does not read are carried through
+            raw = store.read_doc(p)  # (Codex, 76.5 r21: Order named a dead link of such a note, and the door it printed
+            new_raw, n = (_rewrite_links(raw, p.parent, src, dst, spelled=spelled, arrives=arrives) if dst is not None  # passed it by); its
+                          else _retire_links(raw, p.parent, src))  # promises are left as they are
+            if n:
+                store.write_file(p, new_raw)
+                documents.append(f"{rel.as_posix()} ({n})")
+            out.warn(f"{rel.as_posix()} is not UTF-8 text — its promises are left as they are" + ("" if n else ", and no link in it changed"))
             continue
+        except OSError as e:  # a link left dead (by this very move, too) or leading to itself: nothing there to rewrite
+            if e.errno in (errno.ENOENT, errno.ELOOP):  # (round 22 of 71; Codex, 76.5 r23: `Report.md` -> `Report.md`)
+                continue
+            raise
         in_phases = (any(os.path.realpath(p) == os.path.realpath(q) for q in phase_paths)  # a phase file — as
                      and _is_phase_file(text))  # `_phase_file` names it and its reader reads one — holds a goal
         new_text, n = rewrite(text, p.parent, where="phase" if in_phases else None)
@@ -11251,8 +11642,12 @@ def _follow_links(case: Path, src: Path, dst: Optional[Path], out: Outcome, skip
                 out.absorb(store.write(case, name, body))
 
         for names in (True, False):
-            links_text, n = (_rewrite_links(text, case, src, dst, names=names) if dst is not None
-                             else _retire_links(text, case, src))
+            event = name == "JOURNAL.md"
+            one = ((lambda part: _rewrite_links(part, case, src, dst, names=names, journal=event, spelled=spelled, arrives=arrives))
+                   if dst is not None else (lambda part: _retire_links(part, case, src, event)))
+            # the journal event by event, as Order reads it: code is judged inside each event (order.journal_parts)
+            done_parts = [one(part) for part in (order.journal_parts(text) if name == "JOURNAL.md" else [text])]
+            links_text, n = "".join(x for x, _ in done_parts), sum(k for _, k in done_parts)
             if name == "JOURNAL.md":
                 links_text = _rewrap_events(links_text)  # a headline el's rewrite pushed past F7 wraps, not refuses
             k = links_text.count(f"`{old_rel}`") if new_rel else 0
@@ -11613,6 +12008,24 @@ def _frozen_proofs(case: Path) -> set:
     return running | closed
 
 
+def _proof_files(case: Path) -> set:
+    """Resolved paths of every file proof of a done item in this case and the cases above it, versioned or not — a file of
+    the project is a proof too, and a link to it that el cannot read back reads «gone» as surely (Codex, 76.1, round 7)."""
+    found = set()
+    for owner in _proof_owners(case):
+        try:
+            todo = store.todo_of(owner)
+        except StoreError:
+            continue
+        for p in todo.phases:
+            base = _phase_file(owner, p.n, p.name).parent if p.done else owner
+            for it in grammar.flat(_closed_phase_items(owner, p) if p.done else p.items):
+                for kind, proof in (it.evidence if it.done else []):
+                    if kind == "file":
+                        found.add(_real(base / _link_path(grammar.split_fingerprint(proof)[0])))
+    return found
+
+
 def _versioned_proofs(case: Path) -> Tuple[set, set]:
     """(running, closed): resolved paths of files that are versioned proofs of done items in this case and the cases above
     it (a parent may prove by a document inside its child) — of running phases, read from TODO, and of closed ones, read
@@ -11948,7 +12361,7 @@ def _dose_links(readme_body: str, readme_path: str = "README.md") -> str:
     catalog = [ln for ln in lines[at + 1:end] if ln.strip()]
     if not catalog:
         return readme_body
-    docs = sum(1 for ln in catalog if order.LINK_RE.search(ln))
+    docs = sum(1 for ln in catalog if order.links(ln))
     folders = sum(1 for ln in catalog if order.folder_line(ln))  # top-level folder lines, as Order reads them
     where = shlex.quote(readme_path)
     note = (f"- ({len(catalog)} line(s) of the files' map — {docs} linked document(s), {folders} folder(s) — "
@@ -12145,17 +12558,20 @@ def _knowledge_docs(root: Path) -> List[Tuple[Path, str, Path, str]]:
             m = KNOWLEDGE_LINE_RE.match(ln)
             if not m:
                 continue
-            links = list(re.finditer(rf"\[([^\]]+)\]\(({grammar.LINK_TARGET})\)", m.group(1)))
+            links = [x for x in order.links(m.group(1)) if x.name]  # one quoted in code is an example (Codex, 76.3 r15)
             for k, link in enumerate(links):
-                name, target = link.group(1), link.group(2)
-                f = (store.file_path(c, "README.md").parent / target.split("#")[0]).resolve()
+                home = store.file_path(c, "README.md").parent
+                name, t = _plain_name(m.group(1)[slice(*link.name)]), order.link_parts(link.target, home)  # the one reader: `<…>`, a title, a cited
+                if t is None:  # line and an anchor are no part of the path; `Research #2.md` on disk is (Codex, 76.3 r13)
+                    continue
+                f = (home / t.path).resolve()
                 if not f.is_file():
                     continue
                 # the case's words about the document come first — how to trust it lives there (2026-10-08: the owner's
                 # caveat «a pointer, not a substitute for the sources» sat on the line, and the entry showed the file's own
                 # summary instead); the file's summary when the line says nothing of it
-                end = links[k + 1].start() if k + 1 < len(links) else len(m.group(1))
-                words = m.group(1)[link.end():end].strip().lstrip("—–-:·").strip()
+                end = links[k + 1].whole[0] if k + 1 < len(links) else len(m.group(1))
+                words = m.group(1)[link.whole[1]:end].strip().lstrip("—–-:·").strip()
                 found.append((c, name, f, words or _doc_summary(f)))
     return found
 

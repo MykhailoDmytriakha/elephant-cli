@@ -144,7 +144,10 @@ class EachFileGetsTheDoorThatFixesIt(Base):
     def test_a_proof_no_links_line_can_name_is_left_aside_not_sent_to_a_breaking_door(self):  # Codex, 2026-11-07, round 4:
         # «el mv it to a plain name first» lost the proof — mv from such a name did not find el's own link to it
         self.ok("phase", "open", "1", "Count", "--goal", "the drift is found [file: root cause]")
-        odd = ("evidence/a .72.md", "evidence/a  b.md", "evidence/a\tb.md")  # a TAB: round 6 — the Links door wrote a space
+        # a TAB (round 6 — the Links door wrote a space) and two spaces in a row are no longer names el moves a proof onto:
+        # since 2026-12-17 (76.1) mv refuses a proof's move onto a name the journal would not keep whole — such a record
+        # comes only from an older el; the name el still makes keeps this door honest
+        odd = ("evidence/a .72.md",)
         for k, name in enumerate(odd, 1):  # each made from a plain name, as el mv makes it — done refuses such a name
             (self.case() / f"evidence/p{k}.md").write_text(f"# P{k}\n\nThe body {k}.\n", encoding="utf-8")
             self.ok("todo", "add", "1", f"find drift {k}", "--expect", "[file: root cause]")
@@ -153,13 +156,13 @@ class EachFileGetsTheDoorThatFixesIt(Base):
         self.ok("check")
         line = self.summary_line(self.ok("order")[0])
         self.assertNotIn("el mv", line)
-        self.assertIn("3 more are proofs of done items whose name no Links line el takes can carry (", line)
+        self.assertIn("1 more is a proof of done items whose name no Links line el takes can carry (", line)
         for name in odd:
             self.assertIn(name, line)
         self.assertTrue(line.startswith("- 3 file(s) without `summary:` — evidence/root-cause.md, notes/"), line)  # not counted
         out, _ = self.ok("order", "--adopt")
-        kept = next(ln for ln in out.splitlines() if "left as they are: " in ln)
-        self.assertIn("— proofs of done items whose name no Links line el takes", kept)
+        kept = next(ln for ln in out.splitlines() if "whose name no Links line el takes" in ln)  # one name: «left as it is»
+        self.assertIn("of done items whose name no Links line el takes", kept)
         for name in odd:
             self.assertIn(name, kept)
         self.assertNotIn("evidence/a ", out.split("README Links has no description", 1)[1].split("\n", 1)[0])

@@ -1353,11 +1353,19 @@ def _shown_from_cwd(path: Path) -> str:
         return str(path)
 
 
+def read_doc(path: Path) -> str:
+    """A document whose links el rewrites: its line ends as they are, and the bytes UTF-8 does not read — a note saved in a
+    legacy encoding — carried through, so that `write_file` gives every one of them back (Codex, 76, rounds 15–22: each door
+    that read documents in its own way lost the line ends, or passed such a note by)."""
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
+        return fh.read()
+
+
 def write_file(path: Path, text: str):
     """A file of the case other than the three (a phase file, a recover file, a document whose links follow a move)."""
     remember(path)
     try:
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text.encode("utf-8", "surrogateescape"))
     except OSError as e:
         if e.errno in DENIED:
             raise denied(path, e) from None

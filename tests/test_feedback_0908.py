@@ -158,7 +158,7 @@ class JournalLinks(Base):
         os.rename(self.case / "docs" / "a.md", self.case / "docs" / "calls" / "a.md")  # moved without el
         code, out, err = run()
         self.assertIn("JOURNAL.md → docs/a.md", out)
-        self.assertIn("el relink old new", out)
+        self.assertRegex(out, r"already moved without el: el relink \S+ <where it is now>")
         code, out, err = run("relink", "docs/a.md", "docs/calls/a.md")
         self.assertEqual(code, 0, err)
         self.assertIn("relinked: docs/a.md → docs/calls/a.md · links rewritten: JOURNAL.md (1)", out)
@@ -175,7 +175,7 @@ class JournalLinks(Base):
         run("log", "DECISION", "every item links its material like [x](docs/y.md)")  # an example, no backticks
         code, out, err = run()
         self.assertIn("JOURNAL.md → docs/y.md", out)
-        self.assertIn("el relink old none", out)
+        self.assertRegex(out, r"gone for good or an example: el relink \S+ none")
         code, out, err = run("relink", "docs/y.md", "none")
         self.assertEqual(code, 0, err)
         self.assertIn("retired: docs/y.md — 1 link(s) now literal text `[name](docs/y.md)`: JOURNAL.md (1)", out)

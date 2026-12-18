@@ -11,6 +11,7 @@
    the goal by name, the rest by a whole rewrite, a line that changes on its own as a bullet."""
 import os
 import re
+import shlex
 import shutil
 import unittest
 
@@ -205,7 +206,9 @@ class GoneProof(Base):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.accept()[0], 0)
 
-    def test_a_gone_path_with_a_space_names_no_relink(self):  # Codex, 2026-10-14: relink cannot rewrite such a link
+    def test_a_gone_path_with_a_space_gets_the_doors_of_a_plain_one(self):
+        # Codex, 2026-10-14: relink could not rewrite such a link, so no relink was printed; since 2026-12-17 (L15) every door
+        # reads el's own form of a name with a space — the printed relink is printed as for any path, and it works as printed
         (self.case() / "docs/kept.txt").rename(self.case() / "docs/note original.txt")
         run("todo", "done", "1.1", "file:docs/note original.txt", "Note written")  # the proof now names a path with a space
         shutil.copy(self.case() / "docs/note original.txt", self.case() / "docs/kept.txt")
@@ -213,8 +216,12 @@ class GoneProof(Base):
         code, err = self.accept()
         self.assertEqual(code, 4)
         self.assertIn("is gone", err)
-        self.assertNotIn("el relink", err)
         self.assertIn("el todo done 1.1 file:docs/kept.txt", err)
+        door = re.search(r"el relink ('[^']+'|\S+) <where it is now>", err)
+        self.assertIsNotNone(door, err)
+        code, _, err = run("relink", shlex.split(door.group(1))[0], "docs/kept.txt")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.accept()[0], 0)
 
     def test_seventh_round_edges(self):  # Codex, 2026-10-14: `=` up front, a `)` in the copy, a gone path with a space in check
         self.assertEqual(__import__("elephant.commands", fromlist=["_word"])._word("=note.txt"), "'=note.txt'")
@@ -232,13 +239,15 @@ class GoneProof(Base):
         shutil.copy(self.case() / "docs/note original.txt", self.case() / "docs/kept.txt")
         (self.case() / "docs/note original.txt").unlink()
         code, out, err = run("check")
-        self.assertIn("F20 · 1.1 proof docs/note original.txt is gone", out + err)
+        # a gone proof with a space is a dead link like any other since 2026-12-17 (L15): check names it as it names one
+        # without a space — F16, the violation counted — and Order names the path
+        self.assertIn("F16 · broken link → docs/note original.txt", out + err)
         self.assertNotIn("violations: 0", out + err)
         _, out, _ = run("order")
-        self.assertIn("1.1 proof docs/note original.txt is gone", out)
+        self.assertIn("docs/note original.txt", out)
 
     def test_eighth_round_edges(self):  # Codex, 2026-10-14: `#`, a backtick, a scheme — paths the dead-link scan does not see
-        for name in ("docs/note#old.txt", "docs/note`old`.txt", "http:note.txt"):  # the last at the case root: a scheme up front
+        for name in ("docs/note#old.txt", "docs/note`old`.txt"):
             with self.subTest(name=name):
                 src = self.case() / name
                 shutil.copy(self.case() / "docs/kept.txt", src)
@@ -248,11 +257,16 @@ class GoneProof(Base):
                 self.assertEqual(code, 0, err)
                 src.unlink()
                 _, out, _ = run("order")
-                self.assertIn(f"1.1 proof {name} is gone", out)
-                code, out, err = run("check")
-                self.assertNotIn("violations: 0", out + err)
+                code, cout, cerr = run("check")
+                self.assertNotIn("violations: 0", cout + cerr)
                 self.assertEqual(self.accept()[0], 4)
-                self.assertNotIn("el relink", self.accept()[1], "relink cannot mend a link the scan does not see")
+                if "`" in name:  # since 2026-12-17 (76.5) the scan reads a target as written — a backtick in it too: a gone
+                    self.assertIn(f"TODO.md → {name}", out)  # proof of this name is a dead link like any other, and its
+                    door = re.search(r"el relink ('[^']+'|\S+) <where it is now>", self.accept()[1])  # relink is printed
+                    self.assertIsNotNone(door)
+                else:
+                    self.assertIn(f"1.1 proof {name} is gone", out)
+                    self.assertNotIn("el relink", self.accept()[1], "relink cannot mend a link the scan does not see")
                 code, _, err = run("todo", "done", "1.1", "file:docs/kept.txt", "Note written")  # the copy door closes it
                 self.assertEqual(code, 0, err)
                 self.assertEqual(self.accept()[0], 0)
@@ -260,6 +274,15 @@ class GoneProof(Base):
                 run("todo", "reopen", "1.1", "--by", "subagent", "next case")  # back to done-not-accepted for the next name
                 os.environ["EL_SESSION"] = DOER
                 run("todo", "done", "1.1", "file:docs/kept.txt", "Note written")
+        # `http:note.txt` reads as an address to every link reader: since 2026-12-17 (76.1) done refuses to write a link el
+        # cannot read back, and prints a rename that reads back
+        shutil.copy(self.case() / "docs/kept.txt", self.case() / "http:note.txt")
+        code, _, err = run("todo", "done", "1.1", "file:http:note.txt", "Note written")
+        self.assertEqual(code, 4, err)
+        door = re.search(r"rename it first: el mv (\S+) (\S+), then", err)
+        self.assertIsNotNone(door, err)
+        self.assertEqual(run("mv", door.group(1), door.group(2))[0], 0)
+        self.assertEqual(run("todo", "done", "1.1", f"file:{door.group(2)}", "Note written")[0], 0)
 
     def test_no_relink_where_relink_reads_another_path(self):  # Codex, 2026-10-14: relink expands a leading `~`
         self.write("Version A: approved content.\n", "~note.txt")

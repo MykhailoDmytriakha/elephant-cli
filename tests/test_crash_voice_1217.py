@@ -513,11 +513,13 @@ class CodexRoundSeven(Base):
         (self.case() / "docs").mkdir(exist_ok=True)
         (self.case() / "docs/a.txt").write_text("a\n", encoding="utf-8")
         self.ok("todo", "done", "1.1", "file:docs/a.txt", "the answer")
-        self.ok("mv", "docs/a.txt", "docs/a  b.txt")
+        # a proof named with two spaces in a row is no longer one el moves onto — the journal would fold them (76.1,
+        # 2026-12-17); a name with a space keeps the door's quoting under test
+        self.ok("mv", "docs/a.txt", "docs/a b.txt")
         self.ok("log", "RESULT", "1.1: historic note")
         out, _ = self.ok("log", "RESULT", "a better note", "--corrects", "historic note")
         doors = todo_doors(out)
-        self.assertEqual(doors, [["todo", "done", "1.1", "file:docs/a  b.txt", "a better note"]])
+        self.assertEqual(doors, [["todo", "done", "1.1", "file:docs/a b.txt", "a better note"]])
         self.ok(*doors[0])  # the printed door, run as printed
 
 class CodexRoundEight(Base):

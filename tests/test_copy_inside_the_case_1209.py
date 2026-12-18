@@ -524,7 +524,10 @@ class OrderOfProofs(Base):  # Codex acceptance, round 12: the outcome of one cal
         self.assertEqual(code, 4, out + err)
         self.assertIn("lies outside the case", err, "the archive is read, not a write error")
 
-    def test_a_name_els_link_cannot_read_back_holds_nothing(self):  # 74.4 — Codex acceptance, round 19
+    def test_a_name_with_brackets_reads_back_and_holds(self):
+        # 74.4 — Codex acceptance, round 19: `approved [signed].txt` was a name el's proof line could not read back, so it
+        # held nothing and a copy of the archive was asked; since 2026-12-17 (76.1) the proof line reads a name with one
+        # level of brackets as every other door does — it holds the version, and the archive is refused as not needed
         code, err = self.accept()
         self.assertEqual(code, 0, err)
         shutil.copy(self.case() / "docs/note.txt", self.case().parent.parent / "archive.txt")
@@ -532,7 +535,11 @@ class OrderOfProofs(Base):  # Codex acceptance, round 12: the outcome of one cal
         self.write("B\n")
         code, out, err = run("todo", "done", "1.1", "file:archive.txt", "file:docs/approved [signed].txt", "Notes ready")
         self.assertEqual(code, 4, out + err)
-        self.assertIn("cp -- ", err)
+        self.assertNotIn("cp -- ", err)
+        self.assertIn("your call again without file:archive.txt", err)
+        code, out, err = run("todo", "done", "1.1", "file:docs/approved [signed].txt", "Notes ready")
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("changed since done", run("order")[1])
 
     def test_two_archives_are_swapped_each(self):  # 74.6 — Codex acceptance, round 19: «or» read as «either»
         code, err = self.accept()

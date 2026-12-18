@@ -20,9 +20,10 @@ import posixpath
 import contextlib
 import re
 import shlex
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from . import grammar, store
 
@@ -51,7 +52,7 @@ DEPENDENCY_DIRS = store.DEPENDENCY_DIRS  # one list: what the walk and the map n
 # because the project folder also holds source code, build output and whatever else.
 KNOWN_KINDS = {"docs", "research", "logs", "meetings", "jira", "data", "inbox", "notes", "forms",
                "briefing", "print", "reports", "letters", "evidence", "correspondence"}
-POINTER_RE = re.compile(rf"\[[^\]]*\]\(({grammar.LINK_TARGET_SPACED})\)|`([^`]+)`|(?<![\w/])((?:[\w.-]+/)+[\w.-]*)")
+POINTER_RE = re.compile(rf"\[{grammar.LINK_NAME}\]\(({grammar.LINK_DEST})\)|`([^`]+)`|(?<![\w/])((?:[\w.-]+/)+[\w.-]*)")
 # A folder line as el draws it — `- docs/`, `- docs/notes/ — what is here` — with any name a folder may have. The word
 # class above knows no `(`, `[` or space, so `- artifacts/app/(pages)/` was read as the agent's line, kept, and drawn again
 # under it: every README write added the tree once more (found measuring a live case, 2026-10-28: 985 copies, a 7 MB README).
@@ -75,16 +76,22 @@ STATE_ANCHOR_RE = re.compile(r"^- as of: (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})(?: ·
 # template). Read back as «no description» so an old README re-renders clean; Order alone names the gap now.
 PLACEHOLDER_FOLDER = "(describe this folder:"
 PLACEHOLDER_FILE = "summary: missing"
-LINK_RE = re.compile(rf"(\]\()({grammar.LINK_TARGET})(\))")  # a markdown link target
+LINK_RE = re.compile(rf"(\]\()({grammar.LINK_DEST})(\))")  # a markdown link target — grammar.LINK_DEST, every form
+# A reference definition, `[label]: path` on a line of its own (CommonMark): the target of every `[text][label]` — read and
+# rewritten as a link is (L23, 2026-12-17: 182 such lines in live cases, read by no door; their files moved, nothing said)
+REFDEF_RE = re.compile(rf"(?m)^(\ufeff?[ \t]*\[(?:[^\[\]\n\\]|\\.)+\]:[ \t]*)({grammar.LINK_ANGLE}(?:{grammar.LINK_TITLE})?"
+                       rf"|\S+(?:{grammar.LINK_TITLE})?)([ \t]*\r?)$")  # a CRLF line too: a door that keeps the
+# file's bytes reads `\r` before the end (Codex, acceptance of 76, round 3 — Order read the file with its line ends made one)
 # fenced blocks and inline code: examples, not links — a code span as CommonMark reads it, a run of backticks closed by a
 # run as long (Codex, acceptance of 1.89.0: ``a `b` [x](never.md)`` read as a link to check and to rewrite)
 # — a fence of three or more backticks or tildes closes with a run of the same as long or longer, at a line start; an
 # inline span may run over a line break, not over a blank line
+# (a backtick later on the opening line makes it no fence — CommonMark; Codex, 76.5 r12)
 # (a fence left open runs to the end, as CommonMark reads it; an escaped backtick opens nothing — Codex, round 3)
-CODE_RE = re.compile(r"^[ ]{0,3}(?:>[ ]?)*(?P<f>`{3,})[^`\n]*(?:\n(?:.*?\n)??[ ]{0,3}(?:>[ ]?)*(?P=f)`*[ \t]*$|.*\Z)"
-                     r"|^[ ]{0,3}(?:>[ ]?)*(?P<g>~{3,})[^\n]*(?:\n(?:.*?\n)??[ ]{0,3}(?:>[ ]?)*(?P=g)~*[ \t]*$|.*\Z)"  # a
+CODE_RE = re.compile(r"^[ ]{0,3}(?:>[ ]?)*(?P<f>`{3,})[^`\n]*(?:\n(?:.*?\n)??[ ]{0,3}(?:>[ ]?)*(?P=f)`*[ \t]*\r?$|(?:\n.*)?\Z)"
+                     r"|^[ ]{0,3}(?:>[ ]?)*(?P<g>~{3,})[^\n]*(?:\n(?:.*?\n)??[ ]{0,3}(?:>[ ]?)*(?P=g)~*[ \t]*\r?$|.*\Z)"  # a
                      # backtick or a tilde fence, in a blockquote too (Codex, rounds 4–5)
-                     r"|(?<![`\\])(?P<t>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=t)(?!`)", re.S | re.M)
+                     r"|(?<![`\\])(?P<t>`+)(?!`)(?:(?!\n[ \t]*\r?\n).)+?(?<!`)(?P=t)(?!`)", re.S | re.M)
 _SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*:")  # read here and nowhere else: link_parts is the one owner of the rule
 _LINE_TAIL_RE = re.compile(r"^(?P<path>.+?)(?P<tail>:\d+(?:[-:]\d+)?)$")  # file.py:514 · :12-30 · :12:4
 
@@ -97,12 +104,103 @@ class Target:
     path: str
     tail: str = ""
     angle: bool = False
+    title: str = ""  # ` "caption"` after the path — CommonMark's title, kept as written
+    quoted: bool = False  # `Meeting%20Notes.md`: the path is the file's name, the link keeps its percent signs
 
-    def with_path(self, new: str) -> str:
-        return f"<{new}{self.tail}>" if self.angle else f"{new}{self.tail}"
+    def with_path(self, new: str, definition: bool = False, base: Optional[Path] = None,
+                  there: Optional[Callable[[Path], bool]] = None) -> str:
+        """The target around another path, in the form the one reader reads back: the form is written, read and compared,
+        never guessed from a list of bad ones (Codex, acceptance of 76, rounds 6 and 11: each listed form had a neighbour —
+        `Meeting (draft)`, then `Report(draft.pdf "Archived"`). As it was written first; else CommonMark's `<…>`. With
+        `base`, the folder the link lives in, it is read beside the files that lie there too: `Final.md (Published)` next to
+        a file called so names that file, `<Final.md> (Published)` does not (Codex, 76.3 r27)."""
+        if new.startswith("#") or _SCHEME_RE.match(new):  # `#42.pdf` reads as an anchor, `a:b.pdf` as an address: `./` before
+            new = f"./{new}"  # it says a file (Codex, 76.3 r21: `mv` wrote a link its next call could not read)
+        bare = f"{new}{self.tail}"
+        plain, angle = f"{bare}{self.title}", f"<{bare}>{self.title}"
+        forms = [angle, plain] if self.angle or (self.title and re.search(r"\s", bare)) else [plain, angle]
+        forms.append("<" + re.sub(r"([<>\\])", r"\\\1", bare) + f">{self.title}")
+        reads = [f for f in forms if _form_reads(f, bare, self.title, definition)]
+        if self.quoted:
+            coded = re.sub(r"[\s%()<>\"'`\\\[\]#?]", lambda m: urllib.parse.quote(m.group(0), safe=""), new) + self.tail
+            form = f"<{coded}>{self.title}" if self.angle else f"{coded}{self.title}"
+            reads = ([form] if _form_reads(form, coded, self.title, definition) else []) + reads
+        if base is not None:
+            for f in reads:
+                t = link_parts(f, base, there)
+                if t is not None and (t.path, t.tail, t.title) == (new, self.tail, self.title):
+                    return f
+        return reads[0] if reads else forms[0]
 
 
-def link_parts(target: str, base: Optional[Path] = None) -> Optional[Target]:
+def _form_reads(form: str, bare: str, title: str, definition: bool = False) -> bool:
+    """`form` as a link's target, or as a definition's, is one link to every door and names `bare` with this title."""
+    m = REFDEF_RE.fullmatch(f"[x]: {form}") if definition else LINK_RE.fullmatch(f"]({form})")
+    d = _dest(form) if m and m.group(2) == form else None
+    return d is not None and d[0] == bare and d[2] == title
+
+
+_ANGLE_RE = re.compile(rf"({grammar.LINK_ANGLE})({grammar.LINK_TITLE})?")
+_TITLE_END_RE = re.compile(rf"(?P<dest>.*?)(?P<title>{grammar.LINK_TITLE})")
+_FILE_LOOK_RE = re.compile(r"/|\.[A-Za-z0-9]{1,8}$")  # a folder in it, or an extension at its end
+
+
+def _unescaped(path: str) -> str:
+    """A destination's path as the file is called: a backslash before punctuation is Markdown's, not the name's."""
+    return re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", path)
+
+
+def _dest(target: str, base: Optional[Path] = None, there: Optional[Callable[[Path], bool]] = None) -> Optional[Tuple[str, bool, str]]:
+    """(the path with its tail, whether it was written `<…>`, the title after it) of a destination as grammar.LINK_DEST
+    matched it — or None for words: a space outside `<…>` names a file only where the target looks like one, a folder in
+    it or an extension (`[note](see below)` is no link in CommonMark and none here; el's own `[a b.md](ev/a b.md)` is).
+    A name that only ends like a title (`report (1)`) is the file when it exists whole (`base` given)."""
+    there = there or _exists
+    m = _ANGLE_RE.fullmatch(target)
+    if m:
+        return _unescaped(m.group(1)[1:-1]), True, m.group(2) or ""
+    m = _TITLE_END_RE.fullmatch(target)
+    if m and m.group("dest"):
+        dest, title = m.group("dest"), m.group("title")
+        if base is not None and "://" not in target:  # the disk knows a name from a caption: `Release Notes (Published)`
+            if there(base / _unescaped(target)) or there(base / target):
+                return _unescaped(target), False, ""
+            if any(n and there(base / x) for n, _ in _hash_cuts(_unescaped(dest)) for x in (n, _no_line(n))):
+                return _unescaped(dest), False, title
+        # after a spaced name (`Meeting Notes.pdf "Archive"`, el's own form with a title) quotes are a title wherever the name
+        # looks like a file; parentheses only after an extension — `docs/My Report (1)` is one name (Codex, 76.3 r22, r24)
+        if not re.search(r"\s", dest) or (_looks_like_file(dest) if title.lstrip()[0] in "\"'" else _has_extension(dest)):
+            return _unescaped(dest), False, title
+    if re.search(r"\s", target) and not _looks_like_file(target.rstrip()):
+        return None
+    return _unescaped(target), False, ""
+
+
+_EXTENSION_RE = re.compile(r"\.[A-Za-z0-9]{1,8}$")
+_KIND_RE = re.compile(r"\.(?:[A-Za-z]|\d[A-Za-z])[A-Za-z0-9]{0,7}$")  # an extension that says a kind: `.md`, `.7z` — not the `.2` of `#v1.2`
+
+
+def _hash_cuts(path: str) -> List[Tuple[str, str]]:
+    """(name, anchor) for every `#` a target may be cut at, the shortest name first, the target whole last: a `#` is the
+    name's own in `Meeting #1.md` and an anchor's in `Meeting #1.md#agenda` (Codex, 76.3, rounds 24–25)."""
+    return [(path[:m.start()], path[m.start():]) for m in re.finditer("#", path)] + [(path, "")]
+
+
+def _no_line(path: str) -> str:
+    m = _LINE_TAIL_RE.match(path)
+    return m.group("path") if m else path
+
+
+def _has_extension(path: str) -> bool:
+    """Some reading of `path` — cut at an anchor, at a cited line, or whole — ends as a file does."""
+    return any(_EXTENSION_RE.search(_no_line(name)) for name, _ in _hash_cuts(path))
+
+
+def _looks_like_file(path: str) -> bool:
+    return bool(_FILE_LOOK_RE.search(path)) or _has_extension(path)
+
+
+def link_parts(target: str, base: Optional[Path] = None, there: Optional[Callable[[Path], bool]] = None) -> Optional[Target]:
     """What a link target points at — the one reader of link targets for every door that reads or rewrites them (Order's
     broken links, F21, the links between two documents, mv, relink, the rebase of a summary, README's own links). None
     for what is not a file of the case: a URL or a scheme (`https:`, `mailto:`, `tel:123`), an anchor in the same file.
@@ -112,39 +210,60 @@ def link_parts(target: str, base: Optional[Path] = None) -> Optional[Target]:
     these forms read broken, and `el mv` left `file.py:12` pointing at nothing). `notes.md:4` is that form too, not a
     scheme: before 2026-11-30 it read as one, and a dead link of it was never named. A name that exists whole as written
     wins over the cut (`base` given) — on disk none of 330 such links named a file whose own name ends in `:N`; the order
-    is kept anyway. `<path>` is CommonMark's form of a destination: the brackets are not part of the name."""
-    angle = len(target) > 1 and target.startswith("<") and target.endswith(">")
-    t = target[1:-1] if angle else target
+    is kept anyway. `<path>` is CommonMark's form of a destination: the brackets are not part of the name; a title after
+    the path is not part of it either (`_dest`). What lies on disk decides between the readings; `there` answers for the
+    disk where a door asks about another moment — before a move or after it. A path with percent signs that names no file
+    as written is read decoded when that one is there: `Meeting%20Notes.md`, the form GitHub and editors write."""
+    there = there or _exists
+    d = _dest(target, base, there)
+    if d is None:
+        return None
+    t, angle, title = d
     if not t or t.startswith("#"):
         return None
-    path, hash_, frag = t.partition("#")
-    tail = hash_ + frag
-    if base is not None and path and "://" not in path and _exists(base / path):  # a file named so, whole: `a:1.md`
-        return Target(path, tail, angle)
+    cuts = _hash_cuts(t)
+    if base is not None and "://" not in t:
+        found = []
+        for name, tail in cuts:
+            line = _no_line(name)  # `Final.md#part.md:7` cites a line of that file; a name that exists whole, `a.md:7`, wins
+            if name and there(base / name):
+                found.append((name, tail))
+            elif line != name and there(base / line):
+                found.append((line, name[len(line):] + tail))
+        if found:  # the longest name that ends as a file does: `Meeting #1.md`, not `Final.md#agenda` beside `Final.md`
+            path, tail = next((c for c in reversed(found) if _KIND_RE.search(_no_line(c[0]))), found[-1])
+            return Target(path, tail, angle, title)
+    path, tail = next((c for c in cuts if _EXTENSION_RE.search(_no_line(c[0]))), cuts[0])  # gone: the first that ends as a file
     line = _LINE_TAIL_RE.match(path)
     if _SCHEME_RE.match(path) and ("://" in path or not (line and re.search(r"[./]", line.group("path")))):
         return None  # a URL (`https://host:8080`) or a scheme; `notes.md:4` and `src/a.py:3` are files with a line
     if line:
         path, tail = line.group("path"), line.group("tail") + tail
-    return Target(path, tail, angle) if path else None
+    if base is not None and "%" in path:
+        name = urllib.parse.unquote(path)
+        if name != path and "\0" not in name and not there(base / path) and there(base / name):
+            return Target(name, tail, angle, title, quoted=True)
+    return Target(path, tail, angle, title) if path else None
 
 
-def link_readings(target: str) -> List[Target]:
-    """Every way a target can name a file, for a door that compares it with a known file (mv, relink): the name whole as
-    written first — a file may be called `a:1.md` or `whole.md:7` (Codex, acceptance of 1.89.0: `el mv` left both behind)
-    — then the name with a cited line cut off. A URL or an anchor here: none."""
-    angle = len(target) > 1 and target.startswith("<") and target.endswith(">")
-    t = target[1:-1] if angle else target
-    if not t or t.startswith("#"):
-        return []
-    path, hash_, frag = t.partition("#")
-    if "://" in path:
-        return []
-    out = [Target(path, hash_ + frag, angle)]
-    cut = link_parts(target)
-    if cut is not None and cut.path != path:
-        out.append(cut)
-    return out
+# where an entry or an event of the journal begins — `- 2026-12-17 19:55 · p76`, `  DECISION · …`
+_JOURNAL_PART_RE = re.compile(r"(?m)^(?=- \d{4}-\d{2}-\d{2} \d{2}:\d{2} · p|  [A-Z]+ · )")
+
+
+def journal_parts(text: str) -> List[str]:
+    """The journal's text cut where each entry and each event begins; the parts join back into the text. Each event is its
+    own text, and a door that reads or rewrites its links judges code inside it alone (2026-12-17: one backtick left open
+    in an event hid 22 510 chars of later events from `relink`, while Order, reading event by event, named their dead
+    links — and printed the door that could not reach them)."""
+    cuts = [m.start() for m in _JOURNAL_PART_RE.finditer(text)]
+    cuts = [0] + [c for c in cuts if c > 0] + [len(text)]
+    return [text[a:b] for a, b in zip(cuts, cuts[1:]) if b > a]
+
+
+def real(p: Path) -> Path:
+    """`p` with its links followed, for comparing. A link that leads to itself is its own place: `Path.resolve` raises on one
+    under Python 3.9, and Order fell with it before printing a door (Codex, 76.5 r20–r21)."""
+    return Path(os.path.realpath(p))
 
 
 def _exists(p: Path) -> bool:
@@ -154,11 +273,15 @@ def _exists(p: Path) -> bool:
         return False
 
 
-def outside_code(text: str):
+JOURNAL_CODE_RE = re.compile(CODE_RE.pattern.replace("[ ]{0,3}", "[ ]{0,7}"), CODE_RE.flags)  # el writes an event's body
+# four spaces deep: a fence in it stands there too (Codex, 76.5 r15)
+
+
+def outside_code(text: str, journal: bool = False):
     """(segment, is_code) pieces of a markdown text — a link written inside code is an example
-    (`[name](path)` in a rule or a help text) and is neither checked nor rewritten."""
+    (`[name](path)` in a rule or a help text) and is neither checked nor rewritten. `journal`: a part of JOURNAL.md."""
     out, at = [], 0
-    for m in CODE_RE.finditer(text):
+    for m in (JOURNAL_CODE_RE if journal else CODE_RE).finditer(text):
         if m.start() > at:
             out.append((text[at:m.start()], False))
         out.append((m.group(0), True))
@@ -278,7 +401,7 @@ def _scan_once(d: Path, rel: str) -> Folder:
     hid the 24 KB line — the second hand, 2026-11-06)."""
     if _SCAN is None:
         return _scan_folder(d, rel)
-    key = (str(d.resolve()), rel)
+    key = (str(real(d)), rel)
     hit = _SCAN.get(key)
     if hit is not None and all(_signature(p) == sig for p, sig in hit[1]):
         return hit[0]
@@ -575,13 +698,13 @@ def summary_from_case(summary: str, rel: str, base: Optional[Path] = None) -> st
     if not folder:
         return summary
 
-    def fix(m):
-        t = link_parts(m.group(2), base)  # `base` — the file's folder: a name that exists whole (`a:1.md`) is a file
+    def fix(target):
+        t = link_parts(target, base)  # `base` — the file's folder: a name that exists whole (`a:1.md`) is a file
         if t is None or t.path.startswith(("/", "~")):
-            return m.group(0)
-        return f"{m.group(1)}{t.with_path(posixpath.normpath(posixpath.join(folder, t.path)))}{m.group(3)}"
+            return target
+        return t.with_path(posixpath.normpath(posixpath.join(folder, t.path)))
 
-    return "".join(seg if code else LINK_RE.sub(fix, seg) for seg, code in outside_code(summary))
+    return sub_targets(summary, fix)
 
 
 def summary_into_file(desc: str, rel: str) -> str:
@@ -592,13 +715,13 @@ def summary_into_file(desc: str, rel: str) -> str:
     if not folder:
         return desc
 
-    def fix(m):
-        t = link_parts(m.group(2))
+    def fix(target):
+        t = link_parts(target)
         if t is None or t.path.startswith(("/", "~")):
-            return m.group(0)
-        return f"{m.group(1)}{t.with_path(posixpath.relpath(posixpath.normpath(t.path), folder))}{m.group(3)}"
+            return target
+        return t.with_path(posixpath.relpath(posixpath.normpath(t.path), folder))
 
-    return "".join(seg if code else LINK_RE.sub(fix, seg) for seg, code in outside_code(desc))
+    return sub_targets(desc, fix)
 
 
 def _render_folder(f: Folder, depth: int, folder_desc: Dict[str, str], fallback: Dict[str, str],
@@ -790,11 +913,11 @@ def _links_to(a: Doc, b: Doc, cache: Optional[Dict[str, set]] = None) -> bool:
             text = a.path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             text = ""
-        for m in LINK_RE.finditer(text):
-            t = link_parts(m.group(2), a.path.parent)
+        for target in link_targets_as_written(text):
+            t = link_parts(target, a.path.parent)
             if t is not None:
                 try:
-                    found.add((a.path.parent / t.path).resolve())
+                    found.add(real(a.path.parent / t.path))
                 except (OSError, RuntimeError):  # a link loop: Python 3.9 raises (Codex, 2026-11-05); 3.13+ does not
                     continue
         if cache is None:
@@ -805,7 +928,7 @@ def _links_to(a: Doc, b: Doc, cache: Optional[Dict[str, set]] = None) -> bool:
 
 def _resolved(path: Path) -> Optional[Path]:
     try:
-        return path.resolve()
+        return real(path)
     except (OSError, RuntimeError):
         return None
 
@@ -958,6 +1081,81 @@ def newest_header(journal: grammar.Journal) -> Optional[str]:
 
 
 # ---- broken links: a link that points at nothing is a map that lies ---------------------------------
+@dataclass
+class Link:
+    """One link of a text by its places in it: `text[start:end]` is the target as written; `whole` is the link from its `[`
+    (or from its `](`, when no name stands before it) to its end — for a definition, from its label to its target's end."""
+    start: int
+    end: int
+    target: str
+    whole: Tuple[int, int]
+    name: Optional[Tuple[int, int]] = None
+    definition: bool = False
+
+
+_NAME_BEFORE_RE = re.compile(r"\[((?:\\[\[\]`]|[^\[\]\n]|\n(?![ \t]*\r?\n)|\[[^\[\]\n]*\])*)\]\(\Z")  # a name may run over a soft line break
+_NAME_LOOK = 4000  # characters back a name is looked for
+
+
+def links(text: str, journal: bool = False) -> List[Link]:
+    """Every link of `text`, inline and definition, in order — the one finder: Order names what it finds, and `mv`,
+    `relink`, `rename`, README's drawn summaries and its own door edit exactly these places, so a link one of them sees and
+    another does not cannot exist (Codex, acceptance of 76: fifteen rounds, each with one more such link, while the
+    readers and the rewriters looked for links each in its way).
+
+    One pass from left to right, as Markdown is read: of a code span or fence, a definition's line and a link's `](…)`, the
+    one that begins first takes its text, and nothing inside it begins another. So a link in code is an example; a backtick
+    in a title or a path opens no code (round 16: it hid every link up to the next backtick); link-like text in a
+    definition's title is the title's. Brackets inside code do not count for a name (``[Use `[` to open](x.md)``)."""
+    code = JOURNAL_CODE_RE if journal else CODE_RE
+    found, blank, pos = [], [], 0
+    ahead = {rx: rx.search(text) for rx in (code, REFDEF_RE, LINK_RE)}
+    while True:
+        for rx, m in ahead.items():
+            if m is not None and m.start() < pos:
+                ahead[rx] = rx.search(text, pos)
+        first = min((m for m in ahead.values() if m is not None), key=lambda m: m.start(), default=None)
+        if first is None:
+            return found
+        a, b = first.span()
+        blank.append(text[pos:a])
+        if first.re is code:
+            blank.append(" " * (b - a))
+        elif first.re is REFDEF_RE:
+            label = first.start(1) + len(first.group(1)) - len(first.group(1).lstrip("\ufeff \t"))  # a file may open with a BOM
+            found.append(Link(first.start(2), first.end(2), first.group(2), (label, first.end(2)), None, True))
+            blank.append(text[a:b])
+        else:
+            back = "".join(blank)[-_NAME_LOOK:] + "]("
+            n = _NAME_BEFORE_RE.search(back)
+            at = a + 2 - len(back)  # where `back` begins in the text
+            name = (n.start(1) + at, n.end(1) + at) if n else None
+            found.append(Link(first.start(2), first.end(2), first.group(2), (name[0] - 1 if name else a, b), name))
+            blank.append(text[a:b])
+        if len(blank) > 400:
+            blank = ["".join(blank)[-_NAME_LOOK:]]
+        pos = b if b > a else b + 1
+
+
+def edited(text: str, edits: List[Tuple[int, int, str]]) -> str:
+    """`text` with each (start, end, new) put in its place; the places do not overlap."""
+    out, at = [], 0
+    for a, b, new in sorted(edits):
+        out += [text[at:a], new]
+        at = b
+    return "".join(out) + text[at:]
+
+
+def sub_targets(text: str, fix) -> str:
+    """`text` with `fix(target)` in place of every inline link's target."""
+    return edited(text, [(x.start, x.end, fix(x.target)) for x in links(text) if not x.definition])
+
+
+def link_targets_as_written(text: str, journal: bool = False) -> List[str]:
+    """Every link target of `text` as it is written, the definitions too."""
+    return [x.target for x in links(text, journal)]
+
+
 def broken_links(case: Path, folders: List[Folder], readme_body: str, todo_body: str,
                  journal: Optional[grammar.Journal] = None, since: Optional[float] = None) -> List[Tuple[str, str]]:
     """(file, target) for every relative markdown link whose target does not exist — in README and
@@ -969,30 +1167,30 @@ def broken_links(case: Path, folders: List[Folder], readme_body: str, todo_body:
     out: List[Tuple[str, str]] = []
 
     def scan(rel: str, text: str, base: Path, files_only: bool = False):
-        text = "".join(seg if not code else " " * len(seg) for seg, code in outside_code(text))
-        for m in LINK_RE.finditer(text):
-            t = link_parts(m.group(2), base)
+        for target in link_targets_as_written(text, journal=files_only):
+            t = link_parts(target, base)
             if t is None:
                 continue
             path = t.path
-            if files_only and "/" not in path and not path.endswith(".md"):
+            if files_only and not _looks_like_file(path):  # `Report.pdf` at the case root is a file too (Codex, 76.5 r19)
                 continue
-            if path and not (base / path).exists():
-                out.append((rel, path))
+            if path and not _exists(base / path) and not _exists(Path(os.path.normpath(base / path))):  # `gone/../x.md`
+                out.append((rel, path))  # opens x.md where the owner clicks, the folder it climbs out of gone or not
 
     # `- last:` is drawn from the newest RESULT: its links are the journal's and are checked there
     # (a tool must not violate its own rule with its own output)
     scan("README.md", re.sub(r"^- last: .*$", "", readme_body, flags=re.M), case)
     scan("TODO.md", todo_body, case)
-    if journal is not None:
-        scan("JOURNAL.md", "\n".join(ev.text + "\n" + "\n".join(ev.body) for e in journal.entries for ev in e.events),
-             case, files_only=True)
+    if journal is not None:  # each event its own text: a backtick one leaves open is not code over the next ones
+        for e in journal.entries:  # the headline with its type before it, as the file holds it: a headline is no
+            for ev in e.events:  # definition line (Codex, 76.5 r10: Order named one that relink could not find)
+                scan("JOURNAL.md", "\n".join([f"  {ev.type} · {ev.text}"] + [f"    {ln}" for ln in ev.body]), case, True)
     ph = phases_folder(case)
     docs = [d for f in folders for d in f.all_docs()] + [d for d in (ph.docs if ph else [])
                                                           if since is None or _touched(d.path, since)]  # a closed phase's file is history
     for d in docs:
         try:
-            scan(d.rel, d.path.read_text(encoding="utf-8", errors="ignore"), d.path.parent)
+            scan(d.rel, store.read_doc(d.path), d.path.parent)
         except OSError:
             continue
     return out
@@ -1002,7 +1200,6 @@ def broken_links(case: Path, folders: List[Folder], readme_body: str, todo_body:
 UNREF_SKIP = PARKED_DIRS  # one list: the walk never enters them now; kept for readers of the name
 
 
-SPACED_LINK_RE = re.compile(rf"\]\(({grammar.LINK_TARGET_SPACED})\)")  # a link target that may hold a space
 BARE_MD_RE = re.compile(r"(?<![\w/(])((?:[\w.-]+/)+[\w.-]+\.md)\b")
 
 
@@ -1016,15 +1213,17 @@ def _link_targets(text: str, base: Path, case: Optional[Path] = None) -> List[Pa
     for m in LINK_RE.finditer(text):
         t = link_parts(m.group(2), base)
         if t is not None:
-            out.append((base / t.path).resolve())
-    for m in SPACED_LINK_RE.finditer(text):  # a name with a space: el writes its own links to such a file as they are
-        t = link_parts(m.group(1), base)       # (`[a b.md](evidence/a b.md)` on a proof line), and a link el wrote is a
-        if " " in m.group(1) and t is not None:  # reference — F21 named proofs of done items «nothing points at» (2026-11-07)
-            out.append((base / t.path).resolve())
+            out.append(real(base / t.path))
+    # a name with a space (`[a b.md](evidence/a b.md)`, el's own proof line) is read by LINK_RE itself now — grammar.LINK_DEST
+    # (F21 named proofs of done items «nothing points at», 2026-11-07); a reference definition is a reference too (L23)
+    for m in REFDEF_RE.finditer(text):
+        t = link_parts(m.group(2), base)
+        if t is not None:
+            out.append(real(base / t.path))
     for m in BARE_MD_RE.finditer(text):
-        out.append((base / m.group(1)).resolve())
+        out.append(real(base / m.group(1)))
         if case is not None:
-            out.append((case / m.group(1)).resolve())  # bare paths are case-relative by convention
+            out.append(real(case / m.group(1)))  # bare paths are case-relative by convention
     return out
 
 
@@ -1042,7 +1241,7 @@ def unreferenced(case: Path, folders: List[Folder], readme_body: str, todo_body:
         for d in f.all_docs():
             if d.rel.split("/")[0] in UNREF_SKIP or "/archive/" in f"/{d.rel}":
                 continue
-            docs[d.path.resolve()] = d
+            docs[real(d.path)] = d
     if not docs:
         return []
     roots: List[Tuple[str, Path]] = []
@@ -1153,7 +1352,7 @@ running phases). `full` (an `el order` asked for): every file of
                            f"({r} RESULT, {p} PHASE{states}) → el readme set next \"…\" · still true as it stands: el readme touch "
                            f"· or el readme --file {shlex.quote(os.path.relpath(case / 'README.md', os.getcwd()))}")  # from where el runs (r15)
     over = [d for f in work for d in f.all_docs() if d.summary and grammar.visible_len(d.summary) > SUMMARY_CHARS]
-    long_ = [(d.rel, grammar.visible_len(d.summary)) for d in over if d.path.resolve() not in (frozen or set())]
+    long_ = [(d.rel, grammar.visible_len(d.summary)) for d in over if real(d.path) not in (frozen or set())]
     if long_:  # the limit asks the source to be rephrased; Links shows the summary whole (feedback 2026-09-25)
         held = len(over) - len(long_)
         out.append(f"{len(long_)} `summary:` line(s) over {SUMMARY_CHARS} chars — {names([f'{rel} ({n})' for rel, n in long_])} "
@@ -1162,11 +1361,11 @@ running phases). `full` (an `el order` asked for): every file of
                               f"left out on purpose — leave {'it' if held == 1 else 'them'}: an edit changes the version an "
                               f"acceptance stands on" if held else ""))
     missing = [d for f in work for d in f.all_docs() if not d.summary]
-    kept = [d.rel for d in missing if d.path.resolve() in (history or set())]
-    missing = [d for d in missing if d.path.resolve() not in (history or set())]
+    kept = [d.rel for d in missing if real(d.path) in (history or set())]
+    missing = [d for d in missing if real(d.path) not in (history or set())]
     links_has = described_in_links(case, root_mode, links_lines) if missing else set()
     held = {d.rel: links_door(case, d.rel) for d in missing
-            if d.rel not in links_has and d.path.resolve() in (frozen or set())}
+            if d.rel not in links_has and real(d.path) in (frozen or set())}
     unnamed = [rel for rel, door in held.items() if door is None]  # a running proof no Links line can name: its own
     missing = [d for d in missing if d.rel not in unnamed]          # aside, like history — no door that breaks the record
     if missing:  # each file gets the door that fixes it (feedback 2026-11-07: --adopt was offered for a file Links never
@@ -1252,6 +1451,10 @@ running phases). `full` (an `el order` asked for): every file of
         broken = [(f, t) for f, t in broken if f not in ("README.md", "TODO.md")]
     if broken:
         pairs = list(dict.fromkeys(broken))  # five journal links to one gone file are one thing to fix
-        out.append(f"{len(broken)} broken link(s): {names([f'{f} → {t}' for f, t in pairs])} → fix the link, or move files with `el mv old new` (links follow); "
-                   f"already moved without el: el relink old new · gone for good or an example: el relink old none")
+        gone = pairs[0][1]  # the doors carry a path of the list and run as printed (Codex, 76.5 r16: `el relink old none`)
+        from . import commands  # local: commands imports order; the one owner of a word of a printed door (`=x` to zsh — r17)
+        word = commands._dash(gone) + commands._door_word(gone)
+        out.append(f"{len(broken)} broken link(s): {names([f'{f} → {commands._shown_rel(t)}' for f, t in pairs])} → fix the link, or move files with `el mv old new` (links follow); "
+                   f"already moved without el: el relink {word} <where it is now> · gone for good or an example: el relink {word} none"
+                   + (" — each path of the list the same way" if len(pairs) > 1 else ""))
     return out
