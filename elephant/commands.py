@@ -1467,28 +1467,86 @@ TYPE_DOORS = (
 CORRECTION_RE = re.compile(r"^поправка к «([^«»]*)» \((\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) · (p[\d.]+), событие (\d+)\): ")
 
 
-def _correction_text(case: Path, words: str, text: str) -> str:
-    """`el log DECISION "…" --corrects "words"` — the decision it corrects, found by its words, named at the front of the
-    new one; README then shows the correction alone, the journal keeps both (the owner's word, 2026-11-06, «а»: a wrong
-    decision drawn into README had no door — the agent edited the line by hand, the next write redrew the old one)."""
+CORRECTABLE = ("DECISION", "RESULT", "PROBLEM")  # PHASE is el's own record
+
+
+def _correction_text(case: Path, words: str, text: str, typ: str = "DECISION"):
+    """`el log <TYPE> "…" --corrects "words"` — the record of the same type it corrects, found by its words, named at the
+    front of the new one; the journal keeps both. README shows a corrected decision as its correction alone (the owner's
+    word, 2026-11-06, «а»: a wrong decision drawn into README had no door — the agent edited the line by hand, the next
+    write redrew the old one). A result or a problem that turned out wrong is corrected the same way (a wall report,
+    2026-12-11: «--corrects is for a DECISION» — the agent wrote a second RESULT, the link held by words alone). An
+    item's result is the same record twice — its line in TODO and its RESULT: the correction names the items first and
+    returns them, and `log` rewrites their results in the same write, so the journal, TODO and `last:` say one thing
+    (Codex, 2026-12-17: a door that only restated the TODO line left the journal and `last:` saying the old words).
+    Returns the event's text, the items whose result it corrects ("" for none), the old event with the journal it was read
+    from, and its phase."""
+    kind = typ.lower()
     journal = _journal(case)
     want = " ".join(words.split()).lower()
+
+    def own(ev) -> bool:
+        return ev.type == typ and not (typ == "DECISION" and EL_DECISION_RE.match(ev.text))
     found = [(e, ev) for e in journal.entries for ev in reversed(e.events)
-             if ev.type == "DECISION" and not EL_DECISION_RE.match(ev.text) and want in " ".join(_event_words(ev).split()).lower()]
+             if own(ev) and want in " ".join(_event_words(ev).split()).lower()]
     if not found:
-        newest = [f"{e.date} · {order._short(ev.text, 70)}" for e in journal.entries for ev in reversed(e.events)
-                  if ev.type == "DECISION" and not EL_DECISION_RE.match(ev.text)][:5]
-        raise StoreError(f"--corrects «{words}»: no decision of the journal holds these words — nothing written"
+        newest = [f"{e.date} · {order._short(ev.text, 70)}" for e in journal.entries for ev in reversed(e.events) if own(ev)][:5]
+        raise StoreError(f"--corrects «{words}»: no {kind} of the journal holds these words — nothing written"
                          + (": the newest are\n  " + "\n  ".join(newest) if newest else "") +
                          "\n  take a few words from the one it corrects, as they stand", 4)
     if len(found) > 1:
-        raise StoreError(f"--corrects «{words}»: {len(found)} decisions hold these words — nothing written; more words of "
+        raise StoreError(f"--corrects «{words}»: {len(found)} {kind}s hold these words — nothing written; more words of "
                          f"the one it corrects:\n  " + "\n  ".join(f"{e.date} · {order._short(ev.text, 70)}" for e, ev in found[:6]), 4)
     e, ev = found[0]
-    old = " ".join(ev.text.split()).replace("«", '"').replace("»", '"')  # the quote is for the reader; its marks are not el's
-    quote = old if len(old) <= 60 else old[:old.rfind(" ", 0, 60) if " " in old[:60] else 60].rstrip() + "…"
-    k = next(i for i, x in enumerate(e.events, 1) if x is ev)
-    return f"поправка к «{quote}» ({e.date} {e.time} · {e.phase}, событие {k}): {text}"
+    whole = " ".join(_event_words(ev).split())  # headline and body: a long list of items goes on in the body (Codex, r7)
+    item = ITEM_RESULT_RE.match(whole) if typ == "RESULT" else None
+    refs = item.group(0)[:-1].strip() if item else ""
+    old = " ".join((whole[item.end():] if item else ev.text).split()).replace("«", '"').replace("»", '"')  # the quote is
+    quote = old if len(old) <= 60 else old[:old.rfind(" ", 0, 60) if " " in old[:60] else 60].rstrip() + "…"  # for the
+    k = next(i for i, x in enumerate(e.events, 1) if x is ev)  # reader; its marks are not el's
+    said = f"поправка к «{quote}» ({e.date} {e.time} · {e.phase}, событие {k}): {text}"
+    return (f"{refs}: {said}" if refs else said), refs, (ev, journal), e.phase
+
+
+def _result_doors(case: Path, refs: str, words: str, out: "Outcome") -> None:
+    """A corrected RESULT that was an item's: the journal holds the correction; the item's result line in TODO is the
+    item's own, and el prints the one command that changes it — with the right words already in it. el does not rewrite
+    TODO from the journal: which record wrote which line is no fact el holds (Codex, eight rounds, 2026-12-17: a long
+    result in the body, a fact after it, an item done again, a typed «N.M: … — success», a hand-typed anchor, a typed
+    `session:` line, a restated line, the event chosen with its proofs — every rule that guessed had its twin; the
+    lesson of 2026-12-09). Each item of a shared result answers for itself; one gone or in a closed phase is named."""
+    todo = _todo(case, out)
+    items, away = [], []
+    for token in (t.strip() for t in refs.split(",")):
+        try:
+            items += [it for it in _select_items(todo, token, case)[1] if it not in items]
+        except StoreError:  # a closed phase or a gone item: no line in TODO carries its result
+            away.append(token)
+    done = [it for it in items if it.done and it.result]
+    groups: dict = {}
+    for it in done:  # items whose line a done with the same proof restates — one door for each such group
+        groups.setdefault(_restate_arg(case, it), []).append(it)
+    proofish = _is_kind_token(words)  # what `done` reads as a proof, by its own reader of the form — not whether the proof
+    # would hold (Codex, round 10: «run:pending» is no valid run, yet done takes it for one and refuses)
+    for arg, its in groups.items():
+        refs_ = [it.ref for it in its]
+        lines = ", ".join(f"{it.ref} «{order._short(it.result, 40)}»" for it in its[:3]) + (f" +{len(its) - 3}" if len(its) > 3 else "")
+        if proofish:  # (Codex, round 9: `el todo done 1.1 owner "owner"` kept the old result and added nothing)
+            door = (f"`el todo done {_refs_arg(refs_)}` with a proof it has and the result as a sentence — «{words}» alone "
+                    f"reads as a proof there")
+        elif arg:  # words that begin with «-» come after `--`, or argparse takes them for an option (Codex, round 10)
+            door = f"el todo done {_refs_arg(refs_)} {arg} {'-- ' if words.startswith('-') else ''}{_q(words)}"
+        else:  # no proof it holds can restate the line now (Codex, round 9: a file changed since done, or gone)
+            door = (f"no proof of {', '.join(refs_)} can restate it now (a file changed since done, or gone) — its "
+                    f"doors: el order")
+        out.say(f"  {lines}: the result line in TODO is the item's own — the journal's correction does not rewrite it; "
+                + (f"if it is wrong too: {door}" if door.startswith("el todo done ") else f"to change it too: {door}"))
+    for it in items:
+        if it not in done:
+            out.say(f"  {it.ref}: {'cancelled' if getattr(it, 'cancelled', False) else 'open again'}, no result line in TODO")
+    if away:
+        out.say(f"  {', '.join(away)}: no TODO line holds this result now (its phase closed, or the item is gone) — the "
+                f"journal holds the correction; a closed phase's file keeps the phase as it closed")
 
 
 def log(case: Path, typ: str, text: str, phase: Optional[str] = None, trailer: str = "", typed: bool = False,
@@ -1503,9 +1561,18 @@ def log(case: Path, typ: str, text: str, phase: Optional[str] = None, trailer: s
         door = next((d for words, d in TYPE_DOORS if typ in words), "")
         raise StoreError(f"unknown type `{typ}` — allowed: PHASE · DECISION · PROBLEM · RESULT (F8)" + (f"\n  {door}" if door else ""), 2)
     if corrects is not None:
-        if typ != "DECISION":
-            raise StoreError(f"--corrects is for a DECISION: el log DECISION \"…\" --corrects \"words of the old one\"", 2)
-        text = _correction_text(case, corrects, text)
+        if not corrects.strip() or not text.strip():  # an empty search matches every record; empty words erase a result
+            raise StoreError("--corrects needs both: words of the old record to find it, and the right words to put in its "
+                             f"place — el log {typ} \"what is true\" --corrects \"a few words of the old one\"", 2)
+        if typ not in CORRECTABLE:
+            raise StoreError(f"--corrects is for a DECISION, RESULT or PROBLEM — a {typ} is el's own record (DECISION and "
+                             f"PROBLEM alike): el log RESULT \"…\" --corrects \"words of the old one\"", 2)
+        new_words = " ".join(text.split())
+        text, corrected, old_words, old_phase = _correction_text(case, corrects, text, typ)
+        if corrected and phase is None:  # an item's result is corrected under the item's phase — the one it was written
+            phase = old_phase  # in, closed or not (Codex, 2026-12-17: it landed under the phase in flight)
+    else:
+        corrected, new_words, old_words = "", "", ""
     event_lines, split = _render_event(typ, text)
     if trailer and len(event_lines) - 1 < grammar.EVENT_BODY_LINES:
         event_lines = event_lines + [f"    {trailer}"]
@@ -1571,6 +1638,8 @@ def log(case: Path, typ: str, text: str, phase: Optional[str] = None, trailer: s
     report.warnings = [w for w in report.warnings if w.line == 0 or w.line in inserted]
     out.absorb(report)
     out.say(f"logged: {typ} → JOURNAL.md ({header[2:]})")
+    if corrected:  # an item's result line in TODO: el prints its door, with the right words in it (Codex, eight rounds)
+        _result_doors(case, corrected, new_words, out)
     if typed:
         out.say(*_paused_note(case, todo, phase, typ))
     if typ == "RESULT":  # README `last:` follows the newest RESULT (derived, never hand-written)
@@ -1631,6 +1700,18 @@ def _clause_cut(text: str, limit: int):
     return text[:cut].rstrip(), text[cut:].strip(), False
 
 
+def _typed_path(raw: str) -> Path:
+    """A path read from the agent's words, `~` as the shell reads it: `~` and `~/x` are the home folder, `~name` a user
+    only where one exists — else the word as written (a wall report, 2026-12-09: «by ~28.12» in a long note ended el in a
+    Python traceback, the RuntimeError of a user nobody has). The one door for every path el reads from the agent's
+    words: a second call of pathlib's tilde expansion in el is a test failure (tests/test_crash_voice_1217.py)."""
+    p = Path(raw)
+    try:
+        return p.expanduser()
+    except (RuntimeError, KeyError, OSError, ValueError):
+        return p
+
+
 def _bare_paths(text: str) -> List[str]:
     """Paths written as words, outside markdown links, that name a file on disk — from here, from the project root or inside
     a case; a token is a path only by the file it names, never by its shape (Codex, 2026-10-12: a URL's query, an anchor,
@@ -1643,7 +1724,7 @@ def _bare_paths(text: str) -> List[str]:
     found = []
     def names_a_file(path: str) -> bool:
         try:
-            here = Path(path).expanduser()
+            here = _typed_path(path)
             return here.is_file() if here.is_absolute() else any((b / path).is_file() for b in bases)
         except (OSError, ValueError):
             return False
@@ -1839,7 +1920,7 @@ def _inside_project(case: Path, value: str) -> Optional[str]:
     """A path that climbs (`../../.howto/x.md`) or starts at `/` or `~`, read from the case folder: the project-relative
     path when it lands inside the project, else None."""
     try:
-        p = Path(value).expanduser()
+        p = _typed_path(value)
         p = (p if p.is_absolute() else case / p).resolve()
         return p.relative_to(_project_root(case).resolve()).as_posix()
     except (ValueError, OSError):
@@ -2168,7 +2249,8 @@ def _file_arg(path: str, case: Optional[Path] = None) -> str:
     reads back as the path — the placeholder, never a command that does something else."""
     if case is None:
         return _word(f"file:{path}")
-    for token in (f"file:{path}", f"file:./{path}"):
+    forms = (f"file:{path}", f"file:./{path}")  # a leading `~` is home to a reader — a person, a shell: `./~x` first
+    for token in (reversed(forms) if path.startswith("~") else forms):
         try:
             _, proof = _parse_evidence(case, "N.M", token)
         except Exception:
@@ -3123,23 +3205,8 @@ def _attach_evidence(case: Path, todo: grammar.Todo, phase: grammar.Phase, items
                              trailer=f"session: {sid}" if sid else "").lines
         ref0 = next(iter(said))
         it0 = next(it for it in items if it.ref == ref0)
-        key = lambda k, pr: (k, _link_path(pr) if k == "file" else pr)
-        brought = {key(k, pr) for k, pr in proofs}
-
-        def same_again(k: str, pr: str) -> bool:
-            """A done with this proof restates the words and nothing else: not a file whose bytes are no longer the
-            version it was done against — that done records a new version and clears the acceptance."""
-            version = grammar.split_fingerprint(pr)[1] if k == "file" else ""
-            return not version or _fingerprint(case / _link_path(pr)) == version
-        # a proof the item holds now, which a done would only restate — the one this call brought first, it is there:
-        # done just read it — printed as the door reads it back; none such, the door is said in words (the acceptor's
-        # rounds, 2026-11-18: `<a proof it has>`, `file:<its path>` of a deleted file, `file:b` after b and c of the
-        # same bytes left c, and a changed `file:a` — each run as printed did another thing than restate)
-        held = [(k, pr) for k, pr in it0.evidence if same_again(k, pr)]
-        k0, pr0 = next((p_ for p_ in held if key(*p_) in brought), held[0] if held else ("", ""))
-        arg = (_file_arg(_link_path(pr0), case) if k0 == "file" else "owner" if k0 == "owner"
-               else _word(f"{k0}:{pr0}") if k0 else "<")
-        again = (f": el todo done {ref0} {arg} \"…\"" if "<" not in arg
+        arg = _restate_arg(case, it0, proofs)
+        again = (f": el todo done {ref0} {arg} \"…\"" if arg
                  else " — the same done with a proof it already has and the new words")
         out.say(f"→ TODO.md · RESULT in the journal: the proof with your words; the result stays — words with no new "
                 f"proof restate it{again}")
@@ -3147,6 +3214,28 @@ def _attach_evidence(case: Path, todo: grammar.Todo, phase: grammar.Phase, items
         out.say("→ TODO.md · no journal event: the tick is not new, only its proof (the words stay unless you give new ones)")
     out.say(*_expect_check(phase, items)[1])  # the promise, then what is attached now
     return out
+
+
+def _restate_arg(case: Path, it: grammar.Item, brought: Sequence[Tuple[str, str]] = ()) -> str:
+    """The proof a `done` on this done item would only restate — its words then replace the result and nothing else —
+    as the door reads it back; "" when it holds none such, and the door is said in words. One rule for every door that
+    prints it (done's own line, a correction of an item's result — 2026-12-17). Not a file whose bytes are no longer the
+    version it was done against: that done records a new version and clears the acceptance. Of several, the one this
+    call `brought` first (the acceptor's rounds, 2026-11-18: `<a proof it has>`, `file:<its path>` of a deleted file,
+    `file:b` after b and c of the same bytes left c, and a changed `file:a` — each run as printed did another thing than
+    restate)."""
+    key = lambda k, pr: (k, _link_path(pr) if k == "file" else pr)
+    wanted = {key(k, pr) for k, pr in brought}
+
+    def same_again(k: str, pr: str) -> bool:
+        version = grammar.split_fingerprint(pr)[1] if k == "file" else ""
+        return not version or _fingerprint(case / _link_path(pr)) == version
+    held = [(k, pr) for k, pr in it.evidence if same_again(k, pr)]
+    k0, pr0 = next((p_ for p_ in held if key(*p_) in wanted), held[0] if held else ("", ""))
+    arg = (_file_arg(_link_path(pr0), case) if k0 == "file" else "owner" if k0 == "owner"
+           else _word(f"{k0}:{pr0}") if k0 else "")
+    return "" if arg == "file:<its path>" else arg  # the placeholder _file_arg prints, asked of it — not any «<» (Codex, r11:
+    # `run:check 1<2 → OK` is a proof that restates)
 
 
 def _split_suffixes(text: str):
@@ -7535,21 +7624,30 @@ def _open_blockers(case: Path, todo: grammar.Todo, n: int, why: str = "", out: O
     skipped = sorted((p for p in below if not p.done and not _phase_file(case, p.n, p.name).exists()), key=lambda p: p.n)
     missing: List[str] = []
     two = _two_hands(_readme_text(case))
+
+    planned = todo.phase(n)
+
+    def opener(said: str) -> str:  # one door for both lines below: a phase not planned yet needs its name and goal, and a
+        # planned one given another name or goal keeps them — the door runs the call as typed, with its reason (the second
+        # hand, 2026-11-06: «phase open needs a name»; Codex, 2026-12-17: the line for a planned phase below kept the bare
+        # door, a planned phase lost the new name and goal, and `--goal "-rollout"` was read as an option)
+        if planned is not None and (not name or name == planned.name) and (not goal or goal == (planned.summary or "")):
+            return f"el phase open {n} --why {_q(said)}"
+        g = goal or (planned.summary if planned is not None and planned.summary else "…")
+        return (f"el phase open {n} {_q(name or (planned.name if planned is not None else 'Name'))} "
+                f"{'--goal=' + _q(g) if g.startswith('-') else '--goal ' + _q(g)} --why {_q(said)}")
     for f in (p for p in todo.phases if not p.done and not p.held and p.n != n and _phase_file(case, p.n, p.name).exists()):
         # one phase in flight, wherever it stands in the numbering (P8); a reason pauses it for this one (F26)
         if why or _hand_due(f, two):  # its work is over, only the second hand is due: it waits for that, not for this one
             continue
-        opener = (f"el phase open {n} --why \"what came up\"" if todo.phase(n) is not None  # a phase not planned yet needs
-                  else f"el phase open {n} {_q(name or 'Name')} --goal {_q(goal or '…')} --why \"what came up\"")  # its name and
-        # goal, as given (the second hand, 2026-11-06: the door without them was refused «phase open needs a name»)
         missing.append(f"phase {f.n} {f.name} is still open — close it first (P8): el phase close {f.n} \"…\" "
                        f"· or cancel it: el phase cancel {f.n} \"why\" · or, when something came up that goes first, "
-                       f"pause it for this one: {opener} ({f.n} resumes when {n} ends)")
+                       f"pause it for this one: {opener('what came up')} ({f.n} resumes when {n} ends)")
     if skipped and not why:  # planned, never opened: phases run in order — unless something found says otherwise
         s0 = skipped[-1]
         missing.append(f"phase {s0.n} {s0.name} is planned and not opened — phases run in order: el phase open {s0.n} · or, if it is "
                        f"not needed: el phase cancel {s0.n} \"why\" · or, when something found makes {n} come first: "
-                       f"el phase open {n} --why \"what was found\" (the plan below stays a plan)")
+                       f"{opener('what was found')} (the plan below stays a plan)")
     if missing:
         missing.append(ALONGSIDE_HINT)
     last_closed = max((p for p in below if p.done), key=lambda p: p.n, default=None)
@@ -7586,7 +7684,7 @@ def phase_open(case: Path, n: int, name: str, goal: Optional[str], why: Optional
     why = " ".join((why or "").split())
     missing = _open_blockers(case, todo, n, why, out, name=name, goal=goal)
     if missing:
-        raise StoreError("cannot open phase %d:\n  " % n + "\n  ".join(missing), 4)
+        raise StoreError(store.list_refusal(f"cannot open phase {n}", missing), 4)
     flying = _flying(case, todo)
     if flying is not None and flying.n == n:
         flying = None
@@ -7810,10 +7908,10 @@ def phase_close(case: Path, n: int, summary: str, reflect: Optional[str] = None,
         missing.append(f"phase {n}: {line}")
     for _, it, path, was in _gone_proofs(case, todo, [phase]):  # L8: a gone proof is no version — the close would stand on nothing
         missing.append(f"phase {n}: {it.ref} proof {path} is gone (done against #{was}) — {_gone_moves(case, it.ref, path, was)}")
-    if missing:  # the first reason on the first line — a `head -1` reader met only «cannot close phase N:» (the polygon)
-        first = missing[0][len(f"phase {n}: "):] if missing[0].startswith(f"phase {n}: ") else missing[0]
-        raise StoreError(f"cannot close phase {n}: {first}" + (f" (+{len(missing) - 1} more below)\n  " + "\n  ".join(missing[1:])
-                                                               if len(missing) > 1 else ""), 4)
+    if missing:  # the first reason on the first line — a `head -1` reader met only «cannot close phase N:» (the polygon);
+        # the form is store.list_refusal's, as every refusal that lists its reasons (Codex, 2026-12-17)
+        raise StoreError(store.list_refusal(f"cannot close phase {n}", [m[len(f"phase {n}: "):] if m.startswith(f"phase {n}: ")
+                                                                         else m for m in missing]), 4)
     if rest_items:  # every gate held: the rest leaves for the general list now, in the same write as the close
         k0, moved = _next_later(case, todo), []
         for i, it in enumerate(rest_items):
@@ -10391,7 +10489,8 @@ def feedback_wall(which: str, expected: str, title: Optional[str], why: str = ""
     elif re.fullmatch(r"[0-9]{1,6}", which) and 1 <= int(which) <= len(walls):  # `²` is a digit to isdigit() (Codex)
         k = int(which)
     else:
-        raise StoreError(f"--wall {which}: this session kept {len(walls)} wall(s):\n" + "\n".join(listing), 2,
+        raise StoreError(f"--wall {which}: no such wall — this session kept {len(walls)} wall(s), numbered below\n"
+                         + "\n".join(listing), 2,
                          recovery=f"el feedback --wall {len(walls)} --expected \"…\" (any number from 1 to {len(walls)})")
     if not expected.strip():  # a question: which walls are there, and the one line el needs
         out.say(f"walls el kept this session ({len(walls)}):", *listing,
@@ -10401,9 +10500,10 @@ def feedback_wall(which: str, expected: str, title: Optional[str], why: str = ""
     w = walls[k - 1]
     head = _wall_head(w)
     command = _wall_command(w)
+    said = ("a crash of el as el said it, with what its rollback did" if w.get("code") == 1 else
+            "the refusal as el raised it, without what el printed around it (the same-wall question, the files put back)")
     actual = (f"{command}\n\n```\n{w.get('text', '').rstrip()}\n```\nexit {w.get('code')} — written by el from its own "
-              f"record of the session — the refusal as el raised it, without what el printed around it (the same-wall "
-              f"question, the files put back); it may carry the project's words, nothing of it goes into git as is")
+              f"record of the session — {said}; it may carry the project's words, nothing of it goes into git as is")
     lo, hi = 1, len(walls)
     if len(walls) > WALLS_SHOWN + 1:  # a long session kept hundreds, and a report carried all of them (a Codex report,
         lo, hi = max(1, k - WALLS_SHOWN), min(len(walls), k + 5)  # 2026-11-06: 224 refusals, 62 KB): what led there and
@@ -10433,7 +10533,28 @@ def _wall_command(w: dict) -> str:
     """The refused call as the shell would take it back: argument boundaries kept (Codex review, 2026-10-07: a joined
     argv turned `'a; echo b'` into two commands in the report's reproduction)."""
     import shlex
-    return "el " + shlex.join(str(a) for a in (w.get("argv") or []))
+    return "el " + " ".join(shell_word(str(a)) for a in (w.get("argv") or []))
+
+
+def shell_word(word: str) -> str:
+    """A word of a call as zsh and bash give it back whole on one line: `shlex.quote`, or `$'…'` for a word with a control
+    character in it (Codex, round 7: a line break written `\\n` inside quotes was a backslash and an n — the report's
+    Reproduction named another file). One owner for every door that prints a call back: the crash's report, the wall's."""
+    odd = lambda c: (ord(c) < 32 or ord(c) == 127 or 0xDC80 <= ord(c) <= 0xDCFF  # a control character, a byte that was no
+                     or c in "\u0085\u2028\u2029")  # … or a character a reader splits lines at (Codex, r12)
+    if not any(odd(c) for c in word):  # UTF-8, kept by Python as a lone surrogate (Codex, round 10: `\xff` came back as
+        return shlex.quote(word)       # another name, and the reproduction moved the file there)
+    esc = {"\\": "\\\\", "'": "\\'", "\n": "\\n", "\t": "\\t", "\r": "\\r"}
+
+    def one(c: str) -> str:
+        if c in esc:
+            return esc[c]
+        if 0xDC80 <= ord(c) <= 0xDCFF:
+            return f"\\x{ord(c) - 0xDC00:02x}"
+        if c in "\u0085\u2028\u2029":  # as its UTF-8 bytes: `\\u` is unknown to the bash of macOS (3.2)
+            return "".join(f"\\x{b:02x}" for b in c.encode("utf-8"))
+        return f"\\x{ord(c):02x}" if ord(c) < 32 or ord(c) == 127 else c
+    return "$'" + "".join(one(c) for c in word) + "'"
 
 
 def _wall_head(w: dict) -> str:
@@ -10845,7 +10966,7 @@ def _case_path(case: Path, given: str) -> str:
     if not raw:
         return raw
     trailing = raw.endswith("/")
-    cand = Path(raw).expanduser()
+    cand = _typed_path(raw)
     if not cand.is_absolute():
         cand = Path.cwd() / cand
     try:
@@ -10853,12 +10974,12 @@ def _case_path(case: Path, given: str) -> str:
         if rel == ".":
             return raw
         return rel + ("/" if trailing else "")
-    except ValueError:
+    except (ValueError, RuntimeError, OSError):  # a link loop on Python 3.9, a name too long to resolve (Codex, 2026-12-17)
         pass
     try:  # from the project root with the case folder spelled out
         rel = cand.resolve().relative_to((_project_root(case) / store.CASES_DIR / case.name).resolve()).as_posix()
         return rel + ("/" if trailing and rel != "." else "")
-    except ValueError:
+    except (ValueError, RuntimeError, OSError):  # a link loop on Python 3.9, a name too long to resolve (Codex, 2026-12-17)
         return raw
 
 
@@ -10870,7 +10991,11 @@ def mv(case: Path, old: str, new: str) -> Outcome:
     out = Outcome()
     old, new = _case_path(case, old), _case_path(case, new)
     src = (case / old)
-    if not src.is_file():
+    try:
+        is_file = src.is_file()
+    except OSError:  # a name the system cannot even look up (too long — Python 3.9 raises, 3.13 says False; Codex)
+        is_file = False
+    if not is_file:
         raise StoreError(f"{old} is not a file in the case (paths are relative to the case: docs/x.md; "
                          f".cases/<case>/… and absolute paths inside the case are accepted too)", 4)
     if src.name in store.FILES and src.parent == case:
@@ -10984,7 +11109,7 @@ def _relink_places(case: Path, given: str) -> List[Path]:
     is one place; a relative one is read from the case (as Order prints it), from here and from the project root."""
     project = _project_root(case).resolve()
     raw = given.strip()
-    p = Path(raw).expanduser()
+    p = _typed_path(raw)
     if p.is_absolute():
         found = [p.resolve()]
     else:

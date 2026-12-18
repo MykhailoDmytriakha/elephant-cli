@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 import sys
+import traceback
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -14,6 +15,7 @@ EXAMPLES = """examples
   el  ·  el status                   where the case in hand stands + next step (read this first)
   el log DECISION "chose X over Y because Z"
   el log DECISION "only one folder lands there" --corrects "64 folders"   a decision that turned out wrong: README shows the correction
+  el log RESULT "the answer comes by Friday" --corrects "named no date"   a result or a problem that turned out wrong, the same way
   el log RESULT "p95 dropped 120 → 48 ms"  ·  el log RESULT 'what came out' 'root: …' 'fix: …'   a quoted phrase per line
   el log                               the journal's newest entries — a bare el log reads, as a bare el todo shows the plan
   el todo add 3 "write the parser"      el todo done 3.1 run:"python3 -m unittest → 12 OK" "parser passes"   done = KIND of evidence + what came out (→ RESULT)
@@ -341,8 +343,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("type", nargs="?")
     s.add_argument("text", nargs="?")
     s.add_argument("--phase", help="p1, 1, an item number like 3.2 or 3.2.1 (its phase) or a unique phase name (default: the open phase); e.g. `el log --phase p1 DECISION \"…\"`")
-    s.add_argument("--corrects", metavar="WORDS", help="DECISION only: words of an earlier decision this one corrects — README "
-                                                       "then shows the correction, the journal keeps both (F8)")
+    s.add_argument("--corrects", metavar="WORDS", help="DECISION, RESULT or PROBLEM: words of an earlier record of the same "
+                                                       "type this one corrects — the new one names it; README shows a corrected "
+                                                       "decision as its correction; the journal keeps both; for an item's result "
+                                                       "el prints the `todo done` that changes its TODO line (F8)")
 
     s = sub.add_parser("todo", help="add · done · edit · move · drop · hold · resume items — N.M is an item's number for life: drop and move never renumber", allow_abbrev=False)
     s.add_argument("action", nargs="?", choices=["add", "done", "edit", "move", "drop", "hold", "resume", "reopen", "cancel", "due", "after", "why", "note", "expect", "fact", "show",
@@ -649,13 +653,21 @@ def _glued_option(argv: List[str]) -> Optional[str]:
 
 
 def shell_trace(args) -> Optional[str]:
-    """The refusal text when a text argument carries a trace of a shell substitution, else None."""
+    """The refusal text when a text argument carries a trace of a shell substitution, else None. A record of the case is
+    never edited, so a suspicion is enough to refuse it; a report (`el feedback`) is no record — the maintainer's text,
+    where an agent pastes el's own output (its two-space indents) and commands with `$`: no trace refuses it (Codex,
+    2026-12-17: the report door el printed after a crash was refused for «a .172.txt» in the call it quoted)."""
+    if getattr(args, "cmd", None) == "feedback":
+        return None
     for key in TEXT_ARGS:
         raw = getattr(args, key, None)
         vals = raw if isinstance(raw, list) else [raw]  # `todo` text is a list since 1.5.0 (the kind of evidence, then the words)
         for val in vals:
             if not isinstance(val, str) or not val:
                 continue
+            if val.startswith("file:"):  # a path: a vanished `$x` would name no file, and `done` refuses a missing one — the
+                continue  # file is the stronger guard, and a real name with two spaces is a name (Codex, rounds 3–7: el's own
+                # door `todo done 1.1 'file:a  b.txt' "…"` was refused by this guard)
             for rx, what in SHELL_TRACES:
                 m = rx.search(val)
                 if not m:
@@ -760,20 +772,58 @@ def _run_once(argv=None) -> int:
             store.HAND_NOTE = ""
         return code
     except OSError as e:  # a write the system did not allow, at a door that is not el's write door (a folder, a move)
-        if e.errno not in store.DENIED:
-            store.rollback()
-            raise
+        if e.errno not in store.DENIED:  # any other: el met it unprepared — a defect, said as one (Codex, 2026-12-17:
+            return _crash(argv, e, store.rollback())  # `el mv a.txt <300 chars>` — «File name too long» as a traceback)
         restored = store.rollback()
-        lines = _refusal_lines(store.denied(Path(e.filename) if e.filename else None, e), restored)
+        lines = _refusal_lines(store.denied(Path(e.filename) if e.filename else None, e), restored, unmade=store.UNMADE)
         called = list(argv) if argv is not None else sys.argv[1:]
         print("\n".join(lines), file=sys.stdout if _invoked(called) in ("", "status") else sys.stderr)
         return 4
-    except BaseException:
-        store.rollback()
-        raise
+    except BaseException as e:
+        restored = store.rollback()
+        if not isinstance(e, Exception):  # Ctrl-C, an exit: not a defect of el — put back, and it goes on as it came
+            raise
+        return _crash(argv, e, restored)
     finally:
         store.commit()
         store.unlock_space()  # after the last write and any rollback: the next command reads what this one left
+
+
+def _crash(argv, e: Exception, restored) -> int:
+    """A defect of el speaks as el (a wall report, 2026-12-09: «by ~28.12» in a note — a Python traceback, no el line, no
+    word on what was written, and el kept nothing of it for `el feedback --wall`). Exit 1 is the code el always had for
+    it — «internal error» — and now it is said: what broke and where in el (the maintainer's line), what was put back, and
+    the door to the report. A crash is el's wall, never the agent's: the report is asked at the first hit, not the second."""
+    called = list(argv) if argv is not None else sys.argv[1:]
+    here = Path(__file__).resolve().parent
+    frames = [f for f in traceback.extract_tb(e.__traceback__) if f.filename]
+    ours = [f for f in frames if here in Path(f.filename).resolve().parents]  # el's frames: the maintainer's line
+    shown = (ours or frames)[-3:]
+    tail = frames[-1:] if frames and (not shown or frames[-1] is not shown[-1]) else []
+    where = " ← ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in reversed(shown + tail))
+    what = " ".join((str(e) or "").split())[:200]
+    said = (f"internal error — el broke on its own code, not on your work: {type(e).__name__}"
+            + (f": {what}" if what else "") + (f" ({where})" if where else ""))
+    def refusal(door: str) -> StoreError:
+        back = [p for p in restored if not _session_memory(p)] + [d for d in store.UNMADE if not _session_memory(d)]
+        return StoreError(said + ("" if back or store.STUCK else " — nothing was written"), 1,
+                          recovery=f"this is el's defect — report it now, while the call is in front of you (el writes "
+                                   f"the call and where it broke): {door}")
+    err = refusal("el feedback --wall --expected \"what you were doing\"")
+    # a crash's record keeps what the rollback did — the maintainer judges the damage by it (Codex, round 8); a refusal's
+    # record keeps the refusal alone, as el raised it
+    kept = (_invoked(called) != "feedback"  # a report that crashes is not kept as a wall of its own
+            and store.record_wall(called, 1, "\n".join(_refusal_lines(err, restored, unmade=store.UNMADE))).total > 0)
+    undone = [ln.strip() for ln in _refusal_lines(err, restored, unmade=store.UNMADE)
+              if ln.strip().startswith(("put back as it was", "made, then taken away", "NOT put back"))]
+    if not kept:  # no session here, or its memory could not be written: `--wall` would find nothing (Codex, two rounds)
+        err = refusal("el feedback " + " ".join(_shell_word(w) for w in (  # one line, whatever the fields hold (Codex, r9)
+            f"el crashed: {type(e).__name__}", "--repro", "el " + " ".join(_shell_word(str(a)) for a in called),
+            "--actual", " · ".join([said, *undone]),  # the call as typed, on one line, run back as it ran
+            "--expected", "what you were doing", "--onboarding", "enough")))
+    lines = _refusal_lines(err, restored, unmade=store.UNMADE)
+    print("\n".join(lines), file=sys.stdout if _invoked(called) in ("", "status") else sys.stderr)
+    return 1
 
 
 # forms an agent types from other tools, read as el's own (three live agents, 2026-10-15…20: `el todo list` nine times,
@@ -1291,7 +1341,7 @@ def _run(argv=None) -> int:
         else:
             e = caught
         restored = store.rollback()  # the refusal is whole: what this command wrote before it is put back
-        lines = _refusal_lines(e, restored)
+        lines = _refusal_lines(e, restored, unmade=store.UNMADE)
         called = list(argv) if argv is not None else sys.argv[1:]
         if _invoked(called) != "feedback":  # el keeps its own walls; a report's refusal — parsed or not — is not one
             parsed = locals().get("args")
@@ -1317,7 +1367,7 @@ def _run(argv=None) -> int:
             # a consequence of a refusal el already named is no circling: the batch went out before the first answer was read
             # (a wall report, 2026-11-29: four adds after one refused open each asked «the same wall 2/3/4 times»)
             if seen.again >= 2 and not getattr(e, "consequence", False):  # el sees it circling (the polygon, 2026-10-07)
-                lines = _refusal_lines(e, restored, seen=seen)
+                lines = _refusal_lines(e, restored, seen=seen, unmade=store.UNMADE)
         if args is not None and args.cmd in (None, "status") and e.code == 4 and "every case here is closed" in str(e):
             try:  # the moment a new task begins in a finished project: what it already knows, above the door (2026-10-08)
                 known = commands.knowledge_line(store.find_root())
@@ -1438,10 +1488,10 @@ def _carry_case(lines: List[str], args) -> List[str]:
     return [ln if isinstance(ln, commands.Stored) else commands.carry_case(ln, name, stored, _is_command) for ln in lines]
 
 
-NAMES_A_COMMAND = re.compile(r"\bel (?:--[a-z]+ \S+ )?[a-z]")  # a line that names an el command — a door
+NAMES_A_COMMAND = store.NAMES_A_COMMAND  # one reader of «this line is a door» (store.list_refusal asks it too)
 
 
-def _refusal_lines(e: StoreError, restored, seen: Optional["store.WallCount"] = None) -> List[str]:
+def _refusal_lines(e: StoreError, restored, seen: Optional["store.WallCount"] = None, unmade=()) -> List[str]:
     """A refusal reads from both ends (the polygon, 2026-10-07: of 1587 el calls agents piped 22 % through `tail -1` and
     22 % through `head -N`; 84 of 190 refusals reached them as the legend line alone — `exit 2 = wrong usage` — the
     reason and the door cut off). The first line says what is wrong, the last line is the door: `recovery:` when the
@@ -1452,9 +1502,15 @@ def _refusal_lines(e: StoreError, restored, seen: Optional["store.WallCount"] = 
     same wall again it reads the question instead (pm-haiku-9: the question set above the line was all a `head -1`
     reader saw)."""
     head, *rest = f"el: ERROR [exit {e.code}] {str(e).rstrip()}".split("\n")
-    put_back = ["  put back as it was: " + " · ".join(_shown(p) for p in restored)] if restored else []
+    restored = [p for p in restored if not _session_memory(p)]  # el's own memory of the session (its hand, its walls) is no
+    # file of the agent's: named, it took the last line from the door (Codex, 2026-12-17: `tail -1` of an F4 refusal read
+    # «put back as it was: …/el-hands-…» instead of the reason)
+    put_back = ["  put back as it was: " + " · ".join(_shown_word(p) for p in restored)] if restored else []
+    gone = [d for d in unmade if not _session_memory(d)]  # folders the command made and the rollback took away again
+    if gone:
+        put_back.append("  made, then taken away again — none of it is left: " + " · ".join(_shown_word(d) + "/" for d in gone))
     if store.STUCK:  # a write el could not take back: said, never covered by «nothing was written» (the second hand, 2026-11-08)
-        put_back.append("  NOT put back — still holds this command's write: " + " · ".join(_shown(p) for p in store.STUCK))
+        put_back.append("  NOT put back — still holds this command's write: " + " · ".join(_shown_word(p) for p in store.STUCK))
     legend = f"  exit {e.code} = {getattr(e, 'meaning', '') or store.EXIT_MEANING.get(e.code, '?')} — `el help errors`"
     # asked of the circling only: the same refusal with its numbers, or its kind within minutes — not the kind met once
     # per item over a long session (the radio with Codex, 2026-11-07: «the same wall 31 times» on the first brief of 330.9)
@@ -1473,6 +1529,38 @@ def _refusal_lines(e: StoreError, restored, seen: Optional["store.WallCount"] = 
     # (a live wall report, 2026-10-27: «phase plan answered only `exit 3 = rule violation, nothing was written`» — the limit
     # and the way through stood above it); the legend, a code's meaning, sits after the reason as everywhere else
     return [head, legend, *wall, *rest[:-1], *put_back, rest[-1]]
+
+
+_shell_word = commands.shell_word  # one owner of «a word of a call as one shell line» (the report doors and the wall)
+
+
+def _session_memory(path: Path) -> bool:
+    """A file of el's own session memory — one this command wrote as such (store.remember(…, memory=True): the writer
+    says it) — or that memory's folder, made on the way. Never told by place or by a name's shape (Codex, rounds 5, 12,
+    13, 14: a folder under the project root, a root case beside `.cases/`, «release-sign/», «000…-asks/» were each
+    hidden as memory)."""
+    try:
+        real = Path(os.path.realpath(path))
+    except (OSError, ValueError):
+        return False
+    if real in store.MEMORY:
+        return True
+    base = store._hands_base()
+    if base is None:
+        return False
+    try:
+        home = Path(os.path.realpath(base))
+    except (OSError, ValueError):
+        return False
+    return real == home or real in home.parents
+
+
+def _shown_word(path: Path) -> str:
+    """A path in a refusal line as one line — a control character, a line separator or an odd byte in its name written
+    the shell's way (Codex, rounds 10 and 12: line breaks and U+2028 in a folder's name split the rollback line)."""
+    text = _shown(path)
+    return text if not any(ord(c) < 32 or ord(c) == 127 or 0xDC80 <= ord(c) <= 0xDCFF or c in "\u0085\u2028\u2029"
+                           for c in text) else _shell_word(text)
 
 
 def _shown(path: Path) -> str:

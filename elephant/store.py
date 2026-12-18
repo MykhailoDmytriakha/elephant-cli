@@ -54,6 +54,26 @@ EXIT_MEANING = {1: "internal error", 2: "wrong usage", 3: "rule violation, nothi
                 4: "precondition not met, nothing was written"}
 
 
+NAMES_A_COMMAND = re.compile(r"\bel (?:--[a-z]+ \S+ )?[a-z]")  # a line that names an el command — a door
+
+
+def list_refusal(head: str, reasons: List[str]) -> str:
+    """A refusal that lists its reasons: its first line says the first one whole — with its door, a `head -1` reader
+    has both — and the others follow, one a line; a `tail -1` reader meets the last reason, never the legend
+    (2026-10-27): a single reason that names no command stands last as well. The one owner of the form (a wall report,
+    2026-12-10: «TODO.md: refused, 1 rule violation(s):» kept the F4 reason fourth, under the legend and the same-wall
+    question — `head -3` never saw it, and two agents cut their own words six and seven times while the limit was on
+    the TODO's lines; closing a phase and a report's title had each mended it at its own door, opening a phase had not)."""
+    reasons = [r.strip() for r in reasons if r and r.strip()]  # as written: a path with two spaces stays one (Codex, r3)
+    if not reasons:
+        return head
+    first, rest = reasons[0], reasons[1:]
+    line = f"{head}: {first}" + (f" (+{len(rest)} more below)" if rest else "")
+    if not rest and NAMES_A_COMMAND.search(first):
+        return line  # the reason and the door at once
+    return line + "\n" + "\n".join(f"  {r}" for r in (rest or [first]))
+
+
 class StoreError(Exception):
     """A refusal: message, exit code naming the failure class (C5), and a safe recovery command."""
 
@@ -428,7 +448,8 @@ def record_wall(argv: List[str], code: int, text: str, case: Optional[Path] = No
                 fh.seek(0, 2)
                 if last != "\n":
                     fh.write("\n")
-            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            fh.write(json.dumps(rec) + "\n")  # escaped: a lone surrogate (a byte that was no UTF-8) or U+2028 in a call
+            # is written, and a record is one line to any reader (Codex, round 11: both lost the crash for --wall)
             fh.flush()
         kind = [w for w in session_walls() if wall_kinds(w) == wall_key(text)]
         exact = wall_key(text, numbers=True)
@@ -457,7 +478,7 @@ def session_walls() -> List[dict]:
     except OSError:
         return []
     out = []
-    for line in raw.splitlines():
+    for line in raw.split("\n"):  # records end at a line feed only: an old record holding U+2028 is one line too
         try:
             rec = json.loads(line)
         except ValueError:
@@ -483,7 +504,7 @@ def mark_walls_asked(n: int) -> None:
         f = _walls_file()
         if f is not None and n > walls_asked():
             a = f.with_name(f.name + ".asked")
-            remember(a)  # asked in the output of a command that went through — a refused one gives the question back
+            remember(a, memory=True)  # asked in the output of a command that went through — a refused one gives the question back
             a.write_text(str(n))
     except OSError:
         pass
@@ -608,7 +629,7 @@ def sign(model: str, who: str = "") -> None:
         raise StoreError("el keeps a signature per session and sees no session here — name it once in the terminal you keep: "
                          "export EL_SESSION=<8 letters or digits> && el sign \"…\" (Claude Code and Codex give theirs on their own)", 4)
     make_dirs(f.parent)
-    remember(f)  # the command's own write: a refused `el sign` (a fill denied on the way) keeps the old one (round 11)
+    remember(f, memory=True)  # the command's own write: a refused `el sign` (a fill denied on the way) keeps the old one (round 11)
     f.write_text(clean_part(model) + "\n" + clean_part(who) + "\n", encoding="utf-8")
 
 
@@ -643,7 +664,7 @@ def take_ask(case: Path, sign: Tuple[str, str, str], limit: int) -> int:
         if n >= limit:
             return 0
         make_dirs(f.parent)
-        remember(f)  # an ask shown only by a command that went through: a refused one gives it back (round 13)
+        remember(f, memory=True)  # an ask shown only by a command that went through: a refused one gives it back (round 13)
         f.write_text(str(n + 1), encoding="utf-8")
         return n + 1
     except (OSError, ValueError):
@@ -682,7 +703,7 @@ def hold(root: Path, case: Path) -> Optional[OSError]:
         return None
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
-        remember(f)  # a command refused after it — a spawn whose child was put back — gives the old hand back (round 22)
+        remember(f, memory=True)  # a command refused after it — a spawn whose child was put back — gives the old hand back (round 22)
         f.write_text(os.path.relpath(case.resolve(), root.resolve().parent), encoding="utf-8")
     except (OSError, ValueError) as e:
         return e if isinstance(e, OSError) else None  # unkept: the hand falls back to where a write was last aimed
@@ -716,7 +737,7 @@ def follow_rename(root: Path, old_rel: str, new_rel: str) -> Tuple[int, List[Tup
             continue
         now = new_rel + was[len(old_rel):]  # the case it held, under the new name — a nested one too
         try:
-            remember(f)
+            remember(f, memory=True)
             f.write_text(now + sep + rest, encoding="utf-8")
         except OSError:
             if not f.name.endswith(".wrote"):
@@ -880,7 +901,7 @@ def mark_wrote(root: Path, case: Path):
         return
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
-        remember(f)  # a mark of a write: a command refused after it gives the old mark back (the second hand, round 22)
+        remember(f, memory=True)  # a mark of a write: a command refused after it gives the old mark back (the second hand, round 22)
         shown = re.sub(r"[^A-Za-z0-9-]", "", _session_key().partition("=")[2])[:16]  # 8 chars read as one session for two
         f.write_text(f"{os.path.relpath(case.resolve(), root.resolve().parent)}\n{shown}", encoding="utf-8")
     except (OSError, ValueError):
@@ -1024,7 +1045,7 @@ def _say_holder(fh) -> None:
         fh.truncate()
         fh.write(f"pid {os.getpid()} · el {argv} · since {datetime.datetime.now().strftime('%H:%M:%S')}\n")
         fh.flush()
-    except OSError:
+    except (OSError, ValueError):  # a call holding a byte that was no UTF-8 cannot be written as text (Codex, round 11)
         pass
 
 
@@ -1064,6 +1085,7 @@ _MADE: List[Path] = []  # folders this command created — a refusal takes them 
 _INODES: dict = {}  # (device, inode) → the first name a file was kept under — a hard link's other names share its bytes
 _MOVED: List[Tuple[Path, Path, Path, Path]] = []  # folders this command renamed: (from, to) as given and as real paths
 STUCK: List[Path] = []  # files a rollback could not put back — the refusal names them instead of «nothing was written»
+UNMADE: List[Path] = []  # folders a rollback took away again — written and undone, so the refusal names them (Codex, 2026-12-17)
 
 
 def begin():
@@ -1075,6 +1097,8 @@ def begin():
     _MOVED.clear()
     _INODES.clear()
     STUCK.clear()
+    UNMADE.clear()
+    MEMORY.clear()
     READ_ONLY = ""  # a denied write is said by the command that met it
     READ_ONLY_FILES.clear()
     global LAST_DENIED
@@ -1137,10 +1161,17 @@ def remember_created(path: Path):
         _UNDO[Path(path)] = None
 
 
-def remember(path: Path):
-    """Keep the bytes `path` had before this command first touched it (None — it did not exist). A link is remembered
+MEMORY: set = set()  # the session-memory files this command wrote (hand, sign, walls' asked mark, asks, write marks)
+
+
+def remember(path: Path, memory: bool = False):
+    """Keep the bytes `path` had before this command first touched it (None — it did not exist). `memory` — a file of el's
+    own session memory: a refusal does not name it among the case's files put back (Codex, rounds 5–14: every rule that
+    told memory by its place or its name's shape hid a case folder of the same shape; the writer says it instead). A link is remembered
     as the file it points at — what a write through it changes, and what a refusal puts back (the second hand,
     2026-11-08: a phase file that was a link was «put back» as a plain file, its target left changed)."""
+    if memory:
+        MEMORY.add(Path(os.path.realpath(path)))
     if _UNDO is None:
         return
     path = Path(path)
@@ -1225,8 +1256,14 @@ def rollback() -> List[Path]:
     for d in reversed(made):  # the folders this command created, deepest first — only if nothing else lives there now
         try:
             d.rmdir()
-        except OSError:
-            pass
+            UNMADE.append(Path(d))
+        except OSError:  # still there — denied, or someone else's file in it now: never covered by «nothing was written»
+            try:  # (Codex, round 8: an EACCES on rmdir left new/ and the refusal said nothing of it)
+                still = Path(d).exists()
+            except OSError:  # not even its being there can be asked (Codex, round 9): counted as still there
+                still = True
+            if still:
+                STUCK.append(Path(d))
     return restored
 
 
@@ -1462,8 +1499,8 @@ def write(case: Path, name: str, body: str) -> WriteReport:
                                               + grammar.make_room(saved))
                           if f.rule == "F4" and grammar.ROOM_SEP in f.message else f for f in introduced]
         if introduced:
-            details = "\n".join(f"  {f}" for f in introduced)
-            raise StoreError(f"{name}: refused, {len(introduced)} rule violation(s):\n{details}", 3)
+            raise StoreError(list_refusal(f"{name}: refused, {len(introduced)} rule violation(s)",
+                                          [str(f) for f in introduced]), 3)
         rebuilt, removed, fatal = recover.rebuild(name, body)
         if rebuilt is None:
             details = "; ".join(str(f) for f in fatal)

@@ -661,7 +661,12 @@ class AWrongDecisionIsCorrectedWhereItLives(Base):
         code, out, err = run("log", "DECISION", "the till takes cash", "--corrects", "a scale")
         self.assertEqual(code, 4, out + err)
         self.assertIn("no decision of the journal holds these words", out + err)
+        # a problem corrects a problem, not a decision (2026-12-17: RESULT and PROBLEM correct as a DECISION does);
+        # a PHASE is el's own record
         code, out, err = run("log", "PROBLEM", "x", "--corrects", "the till takes cards")
+        self.assertEqual(code, 4, out + err)
+        self.assertIn("no problem of the journal holds these words", out + err)
+        code, out, err = run("log", "PHASE", "x", "--corrects", "the till takes cards")
         self.assertEqual(code, 2, out + err)
 
     def test_a_drawn_line_edited_by_hand_is_kept_and_said(self):

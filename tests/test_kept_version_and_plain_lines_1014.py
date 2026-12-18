@@ -120,9 +120,15 @@ class KeptVersionCopy(Base):
         self.write("Root B.\n", "rootnote.txt")
         _, out, _ = run("order")
         self.assertIn("1.1 rootnote.txt changed since done", out)
-        self.assertNotIn("is kept in ~rootkept.txt", out)
-        self.assertNotIn("is kept in  rootkept.txt", out)
-        self.assertNotIn("rootkept.txt: el todo done", out, "neither copy reads back through `file:` as itself")
+        self.assertNotIn("is kept in  rootkept.txt", out, "a leading space does not read back through `file:` as itself")
+        # 2026-12-17: `~rootkept.txt` is a file of the case, not a user's home — read as the shell reads a `~name` with no
+        # such user (it crashed el before, which is why the door was withheld); the printed door runs as printed
+        door = re.search(r"is kept in ~rootkept\.txt: el todo done 1\.1 ('file:\./~rootkept\.txt'|file:\./~rootkept\.txt) ", out)
+        self.assertIsNotNone(door, out)
+        code, _, err = run("todo", "done", "1.1", door.group(1).strip("'"))
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("1.1 rootnote.txt changed since done", run("order")[1])
+        self.write("Root B.\n", "rootnote.txt")
         (self.case() / "docs/note.v1.txt").unlink()
         self.write("Version A: approved content.\n", "docs/space kept.txt")  # a space inside a path is a path `file:` keeps
         self.assertIn("'file:docs/space kept.txt'", run("order")[1])
@@ -259,11 +265,17 @@ class GoneProof(Base):
         self.write("Version A: approved content.\n", "~note.txt")
         code, _, err = run("todo", "done", "1.1", "file:./~note.txt", "Note written")
         self.assertEqual(code, 0, err)
-        (self.case() / "~note.txt").unlink()
+        (self.case() / "~note.txt").rename(self.case() / "docs/moved.txt")
         code, err = self.accept()
         self.assertEqual(code, 4)
-        self.assertNotIn("el relink", err)
         self.assertIn("the doer kept a copy of the version claimed inside the case? el todo done 1.1 file:<the copy>", err)
+        # 2026-12-17: relink reads `~note.txt` as the case's file now (a `~name` with no such user is the name, as in the
+        # shell; it crashed el before, which is why the door was withheld) — the printed door runs as printed
+        door = re.search(r"el relink ('~note\.txt'|~note\.txt) <where it is now>", err)
+        self.assertIsNotNone(door, err)
+        code, _, err = run("relink", door.group(1).strip("'"), "docs/moved.txt")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.accept()[0], 0)
 
     def test_done_on_the_copy_opens_the_gate(self):
         code, _, err = run("todo", "done", "1.1", "file:docs/kept.txt", "Note written")

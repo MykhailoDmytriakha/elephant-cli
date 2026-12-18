@@ -575,7 +575,8 @@ def parse_todo(text: str) -> Todo:
     if own > TODO_MAX_LINES:
         aside = f" (plus {rendered} lines el renders — results, proofs, signatures, closed phases — not counted)" if rendered else ""
         held = " · ".join(f"{k}: {v}" for k, v in blocks[:4])
-        r.error("F4", 0, f"TODO is {own} lines of your text, limit {TODO_MAX_LINES}{aside}" + (f"; they are {held}" if held else "")
+        r.error("F4", 0, f"TODO is {own} lines of your text, limit {TODO_MAX_LINES}{aside} — it counts lines, not characters: "
+                         f"shorter words free none" + (f"; they are {held}" if held else "")
                 + ROOM_SEP + make_room(lines))
     phase, item, seen = None, None, set()
     sub: Optional[Item] = None  # F25: the sub-item whose lines are being read — they sit two spaces deeper than an item's

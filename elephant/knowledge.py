@@ -300,8 +300,13 @@ screen the path, the owner line and a counted progress answered the owner's ques
   A decision that turned out wrong is corrected where it lives: `el log DECISION "what is true" --corrects "words of the
   old one"` — el names the old one at the front of the new — a quote and its place in the journal («поправка к «…» (date time ·
   pN, событие k): …»), README shows the correction,
-  the journal keeps both. A drawn line edited by hand is kept as your own line, and el says so — the journal still reads
-  the old way until a correction says otherwise.
+  the journal keeps both. A result or a problem that turned out wrong is corrected the same way — `el log RESULT "what
+  came out" --corrects "words of the old one"` (PROBLEM alike); when the old one is an item's result (`1.1: …`), the
+  correction names the item first, the journal keeps both and `last:` says the new words — the item's own line in
+  TODO is changed by its own door, which el prints with your new words in it: `el todo done 1.1 <its proof> "…"`.
+  A typo, not a wrong result: `el todo done N.M <a
+  proof it has> "the right words"` restates it without an event. A drawn line edited by hand is kept as your own line, and
+  el says so — the journal still reads the old way until a correction says otherwise.
 - `set` writes State only: a prefix that names a line of another section is refused with the
   edit command for that line — it never quietly opens a second line in State.
 - Order says «State is behind»: RESULT/PHASE events landed after `as of`, or el's own decisions that change the work
@@ -1254,7 +1259,9 @@ A refusal reads from both ends: its first line is what is wrong (`el: ERROR [exi
     violation, never this legend); `| tail -1` and `| head -1` each keep half. What el adds (this legend, the same-wall
     question, the files put back) sits between them. A word that is no command (`el next`, `el list`, `el phaseclose`)
     is answered with the command it names.
-0 — done. 1 — internal error. 2 — wrong usage: the message names what is missing, prints the command's
+0 — done. 1 — internal error: el broke on its own code, never on your work — it says so first line (what broke,
+    where in el), puts back what the command wrote, and its last line is the report to send — `el feedback --wall …`
+    where el kept the crash, the whole `el feedback "el crashed: …" --repro … ` where it could not. 2 — wrong usage: the message names what is missing, prints the command's
     examples (for `feedback` its whole dose) and `el help <topic>`; the library's bare `usage:` line is never the answer.
 3 — rule violation: the write was REFUSED, no file was touched — a command is one change: what it wrote before the
     refusal is put back byte for byte, and the message names it (`put back as it was: …`); fix the input as it says.
@@ -1283,6 +1290,7 @@ ALIASES = {
     "init": "cases", "new": "cases", "create": "cases", "root": "cases",  # the first word an agent types (feedback 2026-10-08)
     "rename": "cases",
     "file": "files", "folder": "files", "folders": "files", "summary": "files",
+    "doc": "files", "docs": "files", "document": "files", "documents": "files",  # `el help docs` (a wall report, 2026-12-10)
     "limit": "limits", "numbers": "limits", "error": "errors", "exit": "errors", "codes": "errors",
     "item": "todo", "items": "todo", "pocket": "todo", "pockets": "todo", "note": "todo", "notes": "todo",
     "due": "todo", "after": "todo", "dates": "todo", "done": "evidence", "proof": "evidence", "proofs": "evidence",

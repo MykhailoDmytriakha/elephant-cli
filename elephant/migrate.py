@@ -295,7 +295,7 @@ def apply(plan: Plan) -> List[str]:
     done: List[str] = []
     problems = validate(plan)
     if problems:
-        raise store.StoreError("migration plan does not pass the grammars — nothing touched:\n  " + "\n  ".join(problems), 1)
+        raise store.StoreError(store.list_refusal("migration plan does not pass the grammars, nothing touched", problems), 1)
     if plan.archive.exists():
         raise store.StoreError(f"{plan.archive.relative_to(plan.case)}/ already exists — a migration never overwrites its "
                                f"archive: move it away, then el migrate --apply", 4)
