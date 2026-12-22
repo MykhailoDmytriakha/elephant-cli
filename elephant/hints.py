@@ -45,7 +45,7 @@ def pick(moment: str, **ctx) -> Optional[str]:
 def _todo_add(item: grammar.Item, **_) -> Optional[str]:
     ref = f"{item.ref}"
     if not item.why:
-        return f"the owner will read {ref} without you — say what it is for: el todo why {ref} \"…\" — el help todo"
+        return f"the next session meets {ref} without you — say what it is for: el todo why {ref} \"…\" — el help todo"
     if not item.expect:
         return (f"what will prove {ref} done? write it before the work, not after: "
                 f"el todo expect {ref} \"… [run: …] [file: …] [owner]\" — el help practice")
@@ -235,7 +235,7 @@ def _log(typ: str, text: str = "", project: Optional[Path] = None, item: Optiona
         if item is None:
             return None
         ref = f"{item.ref}"
-        return (f"this RESULT names no item — TODO, where the owner looks, does not move: {ref} ended? el todo done {ref} <kind> "
+        return (f"this RESULT names no item — TODO, which answers «what is left», does not move: {ref} ended? el todo done {ref} <kind> "
                 f"\"…\" writes the RESULT itself · a step of {ref} → el todo note {ref} \"…\" · a step with its own proof (a probe, "
                 f"a path tried — a refuted one too) → el todo add {ref} \"…\", a sub-item {ref}.K, then done it — el help todo")
     if typ != "PROBLEM" or re.search(r"\.howto/[\w./-]+\.md", text):
@@ -310,7 +310,7 @@ def _entry(case: Path, todo: grammar.Todo, journal: Optional[grammar.Journal], p
                          f"el phase note {p.n} \"…\" · el todo add {p.n} \"…\" — it surfaces when the phase opens — el help phases")
             break
     if len(todo_items) >= 2 and not any(it.why or it.notes or it.expect for it in todo_items):
-        cands.append("the owner reads TODO without you — items carry pockets: why · note · expect, written in the owner's words — el help todo")
+        cands.append("the next session reads TODO without you — items carry pockets: why · note · expect, written in the owner's words — el help todo")
     if len(todo_items) >= 2 and all(it.why for it in todo_items) and not any(it.expect for it in todo_items):
         cands.append("what will prove these items done? say it before the work: el todo expect N.M \"… [run: …] [file: …]\" — el help practice")
     if len(done_items) >= 2 and all(it.evidence and all(k == "owner" for k, _ in it.evidence) for it in done_items):

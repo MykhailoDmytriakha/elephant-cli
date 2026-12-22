@@ -56,7 +56,7 @@ class AResultBesideThePlanIsNamed(Base):
         code, out, err = run("log", "RESULT", "the names come from the old schema")
         self.assertEqual(code, 0, err)
         hint = next(ln for ln in out.split("\n") if ln.startswith("hint: "))
-        self.assertIn("this RESULT names no item — TODO, where the owner looks, does not move", hint)
+        self.assertIn("this RESULT names no item — TODO, which answers «what is left», does not move", hint)
         self.assertIn('el todo done 1.1 <kind> "…" writes the RESULT itself', hint, "done writes it: no second log")
         self.assertIn('el todo note 1.1 "…"', hint)
         # since 1.40.0 (feedback 2026-10-06, F25) a step with its own proof is a sub-item under the item, not a peer before it

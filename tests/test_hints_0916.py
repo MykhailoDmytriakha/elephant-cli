@@ -97,7 +97,7 @@ class Hints(Base):
     def test_todo_add_hints_why_then_expect_then_nothing_and_off_switch(self):
         self.open_case()
         code, out, _ = run("todo", "add", "1", "choose the database")
-        self.assertTrue(out.rstrip().splitlines()[-1].startswith("hint: the owner will read 1.1 without you — say what it is for: el todo why 1.1"), out)
+        self.assertTrue(out.rstrip().splitlines()[-1].startswith("hint: the next session meets 1.1 without you — say what it is for: el todo why 1.1"), out)
         self.assertEqual(out.count("hint:"), 1, "one hint per output")
         code, out, _ = run("todo", "add", "1", "write the migration", "--why", "w")
         self.assertIn("hint: what will prove 1.2 done? write it before the work, not after: el todo expect 1.2", out)

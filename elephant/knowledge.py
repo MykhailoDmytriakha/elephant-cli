@@ -18,6 +18,8 @@ EXEMPLAR = """a well-led item looks like this — pockets in the owner's words, 
 # agent that hits the wall is the only sensor, and the permission to report unasked is given here, before el speaks.
 # The owner's word, 2026-12-09: he names places by voice («look in howto», «in people», «someday») before el runs —
 # el never hears him, so the words that map to .cases/ · people · .howto/ · .someday/ live here.
+# The owner's word, 2026-12-21: «it works, but sometimes I have to say all this» — he asks what is left instead of reading
+# TODO, and repeats «write it down», «we settled this», «close it». Said in chat before any call of el, they live here too.
 ONBOARDING_BLOCK = """## Elephant — память работы в `.cases/`
 
 Ты начинаешь без памяти, и следующий агент начнёт так же — у него будет только `el`. Чего нет в `el` — сделанного, решений, причин, — для него не существует. Форму держит `el`: порядок, отказы, подсказки; содержание — ты.
@@ -25,6 +27,8 @@ ONBOARDING_BLOCK = """## Elephant — память работы в `.cases/`
 **Начало — `el`.** Первая строка `thread:` — цель → фаза → пункт → шаг. Перескажи владельцу не его словами: что из этого следует, чего он не сказал (помечай «вывожу»), что спросишь. Его же слова в ответ — эхо, а не понимание.
 
 **Места — словами владельца.** Он говорит голосом и коротко; слово о месте — адрес, в любом написании распознавания: «el cases», «дела» — `.cases/` (начни с `el`, все дела — `el case list`) · «people», «люди» — `.cases/people/`, карточка на человека (`el help people`) · «howto», «как это делается» — `.howto/`, рецепт задачи · «someday», «идеи на потом» — `.someday/` (`el someday`). «Посмотри в howto, как это делается» — открой рецепт и иди по нему, не придумывай заново.
+
+**Его слова — что сделать.** В TODO он может и не смотреть: он спрашивает тебя. «Что осталось», «где мы» → `el` и `el todo`, ответ списком: что за ним, что сделаешь ты, что ждёт даты или людей, — словами дела, без номеров; сказал «сделал» — отметь пункт и покажи, что осталось. «Запиши», «чтобы не потерялось» → сразу в дело, и скажи куда. Сказал, как работать впредь («всегда», «в следующий раз», «так не делай»), — это правило, запиши его без просьбы: `el readme add context "rule: …"`, а для всего проекта — в этот файл, вне меток `el`; прежнее правило об этом же замени, второе рядом не пиши. Прежде чем спросить его, поищи ответ из корня проекта — `grep -ril "<слово>" .cases .howto`; решённое не спрашивай заново. «Закрывай», «на сегодня всё» → «Конец» ниже, и списком — что ждёт его дальше.
 
 **Работа — пункт за пунктом.** **IMPORTANT: закончил пункт — сразу `el todo done N.M <вид> "что вышло"`, не в конце сессии** (вид — `file:путь` · `ref:след` · `run:"команда → исход"` · `owner`). Решение — `el log DECISION "что · вместо чего · почему"`. `.howto/` — что здесь уже умеют, по рецепту на задачу: берёшься за задачу — открой её рецепт, упёрся — `grep -ril "<слова ошибки>" .howto/`; решил новое — `el log PROBLEM` и рецепт `.howto/<глагол>.md` с первой строкой `when: <слова беды>`, чтобы следующий не решал заново. Не для этой фазы — `el todo add later "…"`.
 
@@ -368,7 +372,7 @@ PROBLEM (problem → root cause → fix) · RESULT (measurement, number, verdict
   its `why:`; a commit hash, a function name, an operator is a trace, and a trace is proof (ref:<hash> · file:<source>),
   not the words (el warns when the words read like a code trace).
   Nothing came out? Then it was not done: `cancel N.M "why"`.
-- the plan moves with the work: TODO is where the owner looks, and a result logged beside it (`el log RESULT` naming
+- the plan moves with the work: TODO answers the owner's «what is left», and a result logged beside it (`el log RESULT` naming
   no item) moves nothing there. An item that ended → `done` (it writes the RESULT: no second `el log`) · a step of it
   the owner should see → `el todo note N.M "…"` · a step with its own proof → a sub-item `el todo add N.M "…"`, then
   `done` it · a step with its own clock → `el spawn`. el names this at the RESULT (feedback 2026-10-02).
@@ -1149,7 +1153,8 @@ is you), the rhythm in three moments (start with `el` and retell with surplus ·
 one IMPORTANT line, and the report reflex — el let you down → `el feedback` at once, unasked (the owner's word,
 2026-10-06: el cannot see its own defect, so the habit is needed before el speaks), and the owner's place words — «el
 cases», «people», «howto», «someday» are addresses: .cases/ · .cases/people/ · .howto/ · .someday/ (the owner's word,
-2026-12-09: he says them by voice before el runs, and el never hears him). The rest el says itself, in the moment:
+2026-12-09: he says them by voice before el runs, and el never hears him), and what his words ask for — «what is left»,
+«write it down», «from now on …», «close it» (2026-12-21: he asks you instead of reading TODO). The rest el says itself, in the moment:
 `thread:`, Order, `hint:`.
 - `el onboarding` — where the block is, it is refreshed there; where it is nowhere, el picks the file the running agent
   reads (CLAUDE.md under Claude Code, else an instruction file that exists, else AGENTS.md) and adds the block at the end.
