@@ -228,6 +228,20 @@ class TheSecondRoundEdges(Base):
 
     printed = TheSecondHandsEdges.printed
 
+    def goal_in_the_items_words(self, goal_slot, item_slot):
+        """No room for the goal's words in the item's line: no expect door — «… [slot] …» fitted and wiped the line's words
+        (feedback 2026-12-21) — and the other door, the goal line, closes the phase."""
+        before = (self.case / "TODO.md").read_text(encoding="utf-8")
+        code, _, err = run("phase", "close", "1", "x", "--reflect", "a", "--align", "b")
+        self.assertEqual(code, 4)
+        self.assertNotIn("el todo expect 1.1", err)
+        self.assertIn("its expect has no room for them: the goal in the item's words: the goal line in phases/1-guard.md", err)
+        self.assertEqual((self.case / "TODO.md").read_text(encoding="utf-8"), before)
+        phase = self.case / "phases" / "1-guard.md"
+        phase.write_text(phase.read_text(encoding="utf-8").replace(goal_slot, item_slot), encoding="utf-8")
+        code, _, err = run("phase", "close", "1", "x", "--reflect", "a", "--align", "b")
+        self.assertEqual(code, 0, err)
+
     def test_the_long_expect_door_keeps_a_quoted_slot(self):
         from elephant import grammar
         goal_slot = '[run: suite "a b" stays green on every device]'
@@ -238,14 +252,7 @@ class TheSecondRoundEdges(Base):
         self.assertEqual(code, 0, err)
         run("todo", "done", "1.1", "run:suite → red", "red")
         self.accept("1.1")
-        code, _, err = run("phase", "close", "1", "x", "--reflect", "a", "--align", "b")
-        self.assertEqual(code, 4)
-        args = self.printed(err, "el todo expect 1.1 ")
-        self.assertIn(goal_slot, args[-1])
-        code, _, err = run(*args)
-        self.assertEqual(code, 0, err)
-        code, _, err = run("phase", "close", "1", "x", "--reflect", "a", "--align", "b")
-        self.assertEqual(code, 0, err)
+        self.goal_in_the_items_words(goal_slot, item_slot)
 
     def test_no_minus_door_is_guessed(self):  # rounds 2–8: what is a flag's value is a guess — named, not removed
         run("phase", "open", "1", "Guard", "--goal", "x")
@@ -269,7 +276,7 @@ class TheSecondRoundEdges(Base):
         self.assertIn("in your case: el log PROBLEM", out)
 
 class TheThirdRoundEdges(Base):
-    """Codex's third return, 2026-10-12: the loose expect door is printed only when it fits the pocket; a negative number is
+    """Codex's third return, 2026-10-12: the loose expect door is printed only when it fits the pocket (since 2026-12-21: never); a negative number is
     not an option; the call's --case reaches the PROBLEM line of a report; `--case` after `--` is the text, not the case."""
 
     printed = TheSecondHandsEdges.printed
@@ -284,12 +291,7 @@ class TheThirdRoundEdges(Base):
         run("todo", "add", "1", "red test", "--expect", f"{filler} [run: suite red]")
         run("todo", "done", "1.1", "run:suite → red", "red")
         self.accept("1.1")
-        code, _, err = run("phase", "close", "1", "x", "--reflect", "a", "--align", "b")
-        self.assertEqual(code, 4)
-        code, _, err2 = run(*self.printed(err, "el todo expect 1.1 "))
-        self.assertEqual(code, 0, err2)
-        code, _, err3 = run("phase", "close", "1", "x", "--reflect", "a", "--align", "b")
-        self.assertEqual(code, 0, err3)
+        TheSecondRoundEdges.goal_in_the_items_words(self, goal_slot, "[run: suite red]")
 
     def test_a_negative_number_is_not_named_as_an_option(self):
         run("phase", "open", "1", "Guard", "--goal", "x")

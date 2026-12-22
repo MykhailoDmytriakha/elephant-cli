@@ -434,7 +434,7 @@ PROBLEM (problem → root cause → fix) · RESULT (measurement, number, verdict
   bring, a link to the document (several; `el todo note N.M "…"`, `--edit k "…"`, `--drop k`; a list
   `N.M, N.K` puts one note under several items — a problem met in one environment is expected at the
   same step of the next) · `expect:` what done will look like, written BEFORE the work, with the proofs it
-  will take in brackets — `[file: docs/x.md] [run: k6 → p95] [owner]` (one; `el todo expect N.M "…"`); at
+  will take in brackets — `[file: docs/x.md] [run: k6 → p95] [owner]` (one line; `el todo expect N.M "…"` replaces it whole); at
   `done` el holds the record to it: `expect: 2 of 3 filled — missing [run: …]` (filled by kind: what a proof
   shows, el does not judge — it does not show the promise? the item is not done: `el todo reopen N.M "why"`) · `result:` + proof lines,
   written by `done` only. `todo add … --why "…" --note "…" --expect "…"` sets them at once. why/note/expect

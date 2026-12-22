@@ -4102,15 +4102,13 @@ def _near_words(phase: grammar.Phase, goal: str, kind: str, what: str, goal_door
     if not near:
         return _file_carrier(phase, kind, what, goal_door)
     it, slot, fixed = near[0]
-    goal_slot = _slot(kind, what)
-    loose = f"… {goal_slot} …"  # a door is printed only when it passes the expect door as printed (Codex, 2026-10-12)
-    words = (fixed if fixed else loose if grammar.visible_len(loose) <= grammar.POCKET_CHARS
-             else goal_slot if grammar.visible_len(goal_slot) <= grammar.POCKET_CHARS else "")
     goal = "the goal in the item's words" + (f": {goal_door}" if goal_door else "")
-    if not words:
-        return f" — {it.ref} expects {slot}: one promise in other words? {goal}"
+    if not fixed:
+        # the door is the item's whole line or none: «… [slot] …» fitted, and run as printed it wiped the item's words and
+        # its other promises (feedback 2026-12-21)
+        return f" — {it.ref} expects {slot}: one promise in other words? its expect has no room for them: {goal}"
     return (f" — {it.ref} expects {slot}: one promise in other words? the same words make it count: "
-            f"el todo expect {it.ref} {_sh(words) if fixed else _q(words)} · or {goal}")
+            f"el todo expect {it.ref} {_sh(fixed)} · or {goal}")
 
 
 PROOF_TARGET_RE = re.compile(r"\]\((" + grammar.LINK_DEST + r")\)")
@@ -4841,6 +4839,14 @@ def todo_expect(case: Path, ref: str, text: str) -> Outcome:
     if item.expect:
         named = " · ".join(k for k, _ in slots) or "no proof placeholders — add [file: …] [run: …] [owner] so done can check"
         out.say(f"expect {ref}: «{item.expect}»" + (f" (was: «{old}»)" if old else "") + f" → {_home_of(case, phase, [item])} · proofs promised: {named}")
+        was = grammar.expected_kinds(old)
+        if item.done and len(slots) < len(was):
+            # a done item promises less than it was judged by: said, with the line as it was — not a guess of what was meant
+            # (feedback 2026-12-21: two promises went, and the output showed only `was:`)
+            gone = Counter(_slot(*sl) for sl in was) - Counter(_slot(*sl) for sl in slots)
+            out.say(Stored(f"  {ref} is done, and it promised {len(was)} proofs, now {len(slots)} — not in the new line: "
+                           f"{' '.join(gone.elements())}; expect replaces the whole line"),
+                    f"  not meant? el todo expect {ref} {_sh(old)} puts it back")
         hints.attach(out, "todo_expect", item=item, phase=phase, case=case)
     else:
         out.say(f"expect {ref} removed" + (f" (was: «{old}»)" if old else " — there was none") + f" → {_home_of(case, phase, [item])}")
